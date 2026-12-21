@@ -1,0 +1,3 @@
+[submodule "core"]
+	path = core
+	url = https://github.com/steve-cho0101/2-Wide-Superscalar-Out-of-Order-RISC-V-Core.git

@@ -1,0 +1,157 @@
+# Build and test flow. Tools: Verilator 5, a RISC-V GCC, Python 3.
+# The core (core/, a submodule) is used unchanged: its RTL (minus its own
+# soc/ wrapper), test programs, linker script and reference model.
+#
+#   make lint                 Verilator lint of the SoC RTL
+#   make sw                   build every program (core/sw/tests and sw/tests)
+#   make sim  TEST=smoke      run one program on the SoC (WAVE=1 for wave.vcd,
+#                             TRACE=0 to skip the commit trace)
+#   make iss  TEST=smoke      run it on the reference model
+#   make check TEST=smoke     both, then compare the commit traces
+#   make test                 check every program
+#   make random N=100         random programs (core/scripts/gen_random.py),
+#                             seeds START..START+N-1; data in the cached range
+#   make urandom N=100        the same programs with their data in the
+#                             uncached range (TEST=urand_<seed> for one)
+#   make clean
+#
+# Memory: MEM_LATENCY=30 cycles per access, plus 0..JITTER random cycles
+# (SEED= picks them), plus WR_DELAY for writes. Core: PRED=0/1/2, ICACHE=/DCACHE= bytes, MSHRS=, WIDTH=1/2.
+
+TEST        ?= smoke
+N           ?= 20
+START       ?= 1
+MAX_CYCLES  ?= 1000000
+MEM_LATENCY ?= 30
+JITTER      ?= 0
+WR_DELAY    ?= 0
+SEED        ?= 1
+PRED        ?= 2
+ICACHE      ?= 4096
+DCACHE      ?= 4096
+MSHRS       ?= 4
+WIDTH       ?= 2
+TRACE       ?= 1
+
+RISCV_PREFIX ?= riscv64-unknown-elf-
+CC      := $(RISCV_PREFIX)gcc
+OBJCOPY := $(RISCV_PREFIX)objcopy
+OBJDUMP := $(RISCV_PREFIX)objdump
+PYTHON  ?= python3
+VERILATOR ?= verilator
+
+CORE  := core
+BUILD := build
+
+# RTL: the packages first, then everything else (the core's own soc/ wrapper
+# also defines soc_top, so it is left out)
+CORE_RTL := $(CORE)/rtl/core_pkg.sv $(sort $(filter-out $(CORE)/rtl/core_pkg.sv $(CORE)/rtl/soc/%,$(shell find $(CORE)/rtl -name '*.sv')))
+SOC_RTL  := rtl/soc_pkg.sv $(sort $(filter-out rtl/soc_pkg.sv,$(wildcard rtl/*.sv)))
+RTL      := $(CORE_RTL) $(SOC_RTL)
+TB       := tb/axi_mem.sv tb/soc_tb.sv
+
+VERILATOR_FLAGS := -Wall -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM --timing -j 0
+
+TESTS  := $(sort $(basename $(notdir $(wildcard $(CORE)/sw/tests/*.S $(CORE)/sw/tests/*.c sw/tests/*.S sw/tests/*.c))))
+CFLAGS := -march=rv32im_zicsr -mabi=ilp32 -O2 -nostdlib -nostartfiles -ffreestanding \
+          -mno-relax -T $(CORE)/sw/common/link.ld
+
+.PHONY: all lint sw sim iss check test random urandom clean
+.SECONDARY:
+
+all: lint
+
+# ---------------------------------------------------------------------------
+# RTL
+# ---------------------------------------------------------------------------
+lint:
+	$(VERILATOR) --lint-only $(VERILATOR_FLAGS) --top-module soc_top $(RTL)
+
+# One build per configuration and per RTL content: the hash in the name
+# rebuilds after any edit (make 3.81 on macOS compares whole seconds, so an
+# edit in the same second as a build would otherwise be missed)
+RTL_HASH := $(shell cat $(RTL) $(TB) | shasum | cut -c1-10)
+SIM_DIR  := $(BUILD)/sim/lat$(MEM_LATENCY)_j$(JITTER)_wd$(WR_DELAY)_p$(PRED)_c$(ICACHE)_$(DCACHE)_m$(MSHRS)_w$(WIDTH)_$(RTL_HASH)
+SIM_BIN  := $(SIM_DIR)/Vsoc_tb
+
+# Rebuilt from an empty folder: Verilator's incremental rebuild of a --binary
+# can break after an RTL change (as in core/Makefile)
+$(SIM_BIN): $(RTL) $(TB)
+	@rm -rf $(SIM_DIR)
+	@mkdir -p $(BUILD)/sim
+	$(VERILATOR) --binary $(VERILATOR_FLAGS) -Wno-BLKSEQ --trace-vcd --top-module soc_tb \
+	  -GMEM_LAT=$(MEM_LATENCY) -GJITTER=$(JITTER) -GWR_DELAY=$(WR_DELAY) -GPRED=$(PRED) -GIC_BYTES=$(ICACHE) \
+	  -GDC_BYTES=$(DCACHE) -GMSHRS=$(MSHRS) -GWIDTH=$(WIDTH) \
+	  --Mdir $(SIM_DIR) -o Vsoc_tb $(RTL) $(TB)
+
+sim: $(SIM_BIN) $(BUILD)/sw/$(TEST).hex
+	$(SIM_BIN) +HEX=$(BUILD)/sw/$(TEST).hex +MAX_CYCLES=$(MAX_CYCLES) +SEED=$(SEED) \
+	  $(if $(filter 1,$(TRACE)),+TRACE=$(BUILD)/sim/$(TEST).trace) $(if $(WAVE),+WAVE)
+
+# ---------------------------------------------------------------------------
+# Programs
+# ---------------------------------------------------------------------------
+sw: $(TESTS:%=$(BUILD)/sw/%.hex)
+
+$(BUILD)/sw/%.elf: $(CORE)/sw/tests/%.S $(CORE)/sw/common/link.ld
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $< -o $@
+
+$(BUILD)/sw/%.elf: $(CORE)/sw/tests/%.c $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(CORE)/sw/common/crt0.S $< -o $@
+
+$(BUILD)/sw/%.elf: sw/tests/%.S $(CORE)/sw/common/link.ld
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $< -o $@
+
+$(BUILD)/sw/%.elf: sw/tests/%.c $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(CORE)/sw/common/crt0.S $< -o $@
+
+# Random programs from the seed in the name; urand_ moves the data area
+# (base register s0) to the uncached range
+$(BUILD)/random/rand_%.S: $(CORE)/scripts/gen_random.py
+	@mkdir -p $(dir $@)
+	$(PYTHON) $(CORE)/scripts/gen_random.py --seed $* > $@
+
+$(BUILD)/random/urand_%.S: $(BUILD)/random/rand_%.S
+	sed 's/la s0, data/li s0, 0x40000000/' $< > $@
+	@grep -q 'li s0, 0x40000000' $@ || (echo "urand: data base not found in $<"; rm -f $@; exit 1)
+
+$(BUILD)/sw/%.elf: $(BUILD)/random/%.S $(CORE)/sw/common/link.ld
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $< -o $@
+
+$(BUILD)/sw/%.hex: $(BUILD)/sw/%.elf
+	$(OBJCOPY) -O binary $< $(BUILD)/sw/$*.bin
+	$(PYTHON) $(CORE)/scripts/bin2hex.py $(BUILD)/sw/$*.bin $@
+	$(OBJDUMP) -d $< > $(BUILD)/sw/$*.dump
+
+# ---------------------------------------------------------------------------
+# Reference model and comparison
+# ---------------------------------------------------------------------------
+iss: $(BUILD)/sw/$(TEST).hex
+	@mkdir -p $(BUILD)/iss
+	$(PYTHON) scripts/iss_soc.py $< > $(BUILD)/iss/$(TEST).trace
+
+check: sim iss
+	$(PYTHON) $(CORE)/scripts/compare_trace.py $(BUILD)/sim/$(TEST).trace $(BUILD)/iss/$(TEST).trace
+
+test:
+	@fail=0; for t in $(TESTS); do \
+	  echo "=== $$t"; \
+	  $(MAKE) --no-print-directory check TEST=$$t || fail=1; \
+	done; exit $$fail
+
+RUN_FLAGS = --start $(START) --count $(N) -- MEM_LATENCY=$(MEM_LATENCY) JITTER=$(JITTER) WR_DELAY=$(WR_DELAY) \
+            PRED=$(PRED) ICACHE=$(ICACHE) DCACHE=$(DCACHE) MSHRS=$(MSHRS) WIDTH=$(WIDTH)
+
+random:
+	$(PYTHON) scripts/run_random.py --prefix rand $(RUN_FLAGS)
+
+urandom:
+	$(PYTHON) scripts/run_random.py --prefix urand $(RUN_FLAGS)
+
+clean:
+	rm -rf $(BUILD) wave.vcd

@@ -1,0 +1,5 @@
+build/
+models/
+*.bin
+__pycache__/
+CLAUDE.md

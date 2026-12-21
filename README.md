@@ -1,0 +1,43 @@
+# Heterogeneous LLM SoC
+
+A RISC-V SoC that runs a small language model: a 2-wide out-of-order core
+([core/](core), from
+[2-Wide-Superscalar-Out-of-Order-RISC-V-Core](https://github.com/steve-cho0101/2-Wide-Superscalar-Out-of-Order-RISC-V-Core))
+controls an NPU for matrix multiplies and a VPU for element-wise math, all
+in int8 and fixed point. Simulated first, then run on an AWS F2 FPGA.
+
+Design: [docs/spec.md](docs/spec.md). Decisions: [docs/design-log.md](docs/design-log.md).
+
+## Getting the code
+
+```
+git clone --recursive <this repo>
+# or, after a plain clone:
+git submodule update --init
+```
+
+## Status
+
+Step 1 done: the core runs its test programs behind AXI bridges and a
+memory model, matching the reference model.
+
+```
+rtl/        soc_top, D-side router, AXI bridges, arbiter
+tb/         testbench, AXI memory model
+sw/tests/   SoC test programs (plus core/sw/tests)
+scripts/    reference model with the SoC's memory, random-test runner
+```
+
+## Running
+
+Requires Verilator 5, a RISC-V GCC (`riscv64-unknown-elf-gcc`) and Python 3.
+
+```sh
+make lint                       # lint the SoC RTL
+make check TEST=uncached        # run a program, compare with the reference model
+make test                       # every program
+make test JITTER=40 WR_DELAY=100   # random memory latency, slow writes
+make random N=100               # random programs (data cached)
+make urandom N=100              # random programs (data uncached)
+make sim TEST=stream TRACE=0    # no commit trace, for long runs
+```
