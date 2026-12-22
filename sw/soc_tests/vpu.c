@@ -22,7 +22,7 @@
 
 static int32_t ref[1024], rs_m[1024], rs_e[1024];
 static int8_t  ref8[1024];
-static uint32_t seed = 777, n_vpu, err, fails, z;
+static uint32_t seed = 777, n_vpu, err, fails;
 
 static uint32_t rnd(void) { seed = seed * 1664525u + 1013904223u; return seed ^ (seed >> 15); }
 
@@ -45,14 +45,13 @@ static void guard(int32_t *p, uint32_t words)
     for (uint32_t i = 0; i < words; i++) q[i] = (int32_t)(GUARD + i);
 }
 
+// Inputs written just before: fence, command, wait
 static void run(uint32_t op, const uint32_t *arg, uint32_t nargs)
 {
+    soc_fence();
     soc_cmd(UNIT_VPU, op, 0, 0, arg, nargs);
-    z = soc_wait(UNIT_VPU, ++n_vpu);
+    soc_wait(UNIT_VPU, ++n_vpu);
 }
-
-// Results are read through YD: addresses dependent on the last DONE read
-#define YD soc_after(Y, z)
 
 static void report(const char *name, uint32_t n, int bad)
 {
@@ -68,7 +67,7 @@ static void report(const char *name, uint32_t n, int bad)
 // Compare n words of the output, and the guard words after them
 static int cmp32(const int32_t *want, uint32_t n)
 {
-    volatile int32_t *y = YD;
+    volatile int32_t *y = Y;
     int bad = 0;
     for (uint32_t i = 0; i < n; i++) bad |= y[i] != want[i];
     for (uint32_t i = n; i < ((n + 15) & ~15u); i++) bad |= (uint32_t)y[i] != GUARD + i;
@@ -184,8 +183,8 @@ int main(void)
             uint32_t arg[] = {SOC_PTR(xa), n, group, SOC_PTR(Y), es, gs, SOC_PTR(SC + 1), SOC_PTR(SC + 8193),
                               sgs, (uint32_t)H->inv127_m, (uint32_t)H->inv127_e};
             run(VOP_QUANTIZE, arg, 11);
-            volatile int8_t *qo = (int8_t *)YD;
-            volatile int32_t *sc = soc_after(SC, z);
+            volatile int8_t *qo = (int8_t *)Y;
+            volatile int32_t *sc = SC;
             int bad = 0;
             for (uint32_t g = 0; g < n / group; g++) {
                 op_quantize(xa + g * group, (int)group, (int)group, ref8, 1, &rs_m[g], &rs_e[g]);
@@ -208,7 +207,7 @@ int main(void)
             ((volatile int32_t *)Y)[3] = -1;
             uint32_t arg[] = {SOC_PTR(BIG + 1), n, SOC_PTR(Y + 3)};
             run(VOP_ARGMAX, arg, 3);
-            report("argmax", n, ((volatile int32_t *)YD)[3] != op_argmax(BIG + 1, (int)n));
+            report("argmax", n, ((volatile int32_t *)Y)[3] != op_argmax(BIG + 1, (int)n));
         }
     }
 

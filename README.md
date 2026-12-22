@@ -3,13 +3,13 @@
 A RISC-V SoC that runs a language model: a 2-wide out-of-order core
 ([core/](core), from
 [2-Wide-Superscalar-Out-of-Order-RISC-V-Core](https://github.com/steve-cho0101/2-Wide-Superscalar-Out-of-Order-RISC-V-Core),
-used unchanged) controls an NPU for matrix-vector products and a VPU for
+with an uncached port and a real FENCE added for this) controls an NPU for matrix-vector products and a VPU for
 element-wise math, all in int8 and fixed point. It runs llama2.c's
 stories15M (6 layers, dim 288, vocab 32000) in cycle-accurate simulation
 (Verilator), bit-exact against a Python reference of the same fixed-point
 model.
 
-**318K cycles per token, 311x the core alone**, with the NPU streaming
+**318K cycles per token, 305x the core alone**, with the NPU streaming
 weights for 88% of that time.
 
 ```
@@ -52,8 +52,8 @@ Cycles per token, memory latency 30, 8 positions, without the logit hash
 
 | Model | CPU only | CPU + NPU | CPU + NPU + VPU | Speedup |
 |---|---:|---:|---:|---:|
-| stories15M | 99.0M | 3.56M | **318K** | 311x |
-| small (random, 2 layers) | 1.21M | 308K | 13.3K | 91x |
+| stories15M | 97.0M | 3.94M | **318K** | 305x |
+| small (random, 2 layers) | 1.19M | 336K | 13.4K | 89x |
 
 Where a stories15M token goes (CPU + NPU + VPU):
 
@@ -61,10 +61,10 @@ Where a stories15M token goes (CPU + NPU + VPU):
 |---|---:|---|
 | NPU | 280.7K | 270K beats read: the port is 96% busy while it runs |
 | VPU | 36.7K | load 13.3K, divide 7.8K, write acks 6.5K, passes 5.3K, stores 3.4K |
-| CPU only | 0.8K | issuing commands, reading the token |
+| CPU only | 0.9K | issuing commands, reading the token |
 | Floor | 261K | weight bytes / 64 B per cycle; 237K without row padding |
 
-- The NPU alone takes the matvecs (28x); the CPU then spends 3.3M cycles per
+- The NPU alone takes the matvecs (25x); the CPU then spends 3.7M cycles per
   token on quantize, SiLU, norms and softmax. The VPU takes those.
 - The units never run at the same time: within a token the work is mostly
   a serial chain. Of the 57K above the floor, 37K is the VPU and 20K is the
@@ -72,16 +72,22 @@ Where a stories15M token goes (CPU + NPU + VPU):
 
 ## Interfacing with an out-of-order core
 
-The core was not changed, so the interface works around how it behaves.
-Most rules came from a failure; the ordering tests fail without them.
+The first version left the core unchanged and worked around it: a router
+split its one data port, the bridge held MMIO writes until earlier writes
+were acknowledged, results were read through an address that depended on
+the DONE value, and polls were chained the same way (a plain spin loop kept
+its own doorbell from leaving). The core now does this itself:
 
-| Core behavior | Rule |
+| Core | Software |
 |---|---|
-| Loads issue past branches; FENCE is a no-op | Read results through an address that depends on the DONE value (`soc_after`) |
-| The LSQ sends committed stores only when no load is ready | Poll loads chained by address, one in flight; otherwise the doorbell never leaves |
-| Stores forward to younger loads of any address | Never read back a register just written |
+| Two data ports: cached below 64 KiB, uncached above | Shared buffers above 64 KiB |
+| MMIO loads only at the ROB head, after older stores have left | A plain poll loop |
+| FENCE waits until every earlier store is acknowledged | Fence before a command that reads what the CPU wrote; `soc_wait` ends with one |
 | Stores leave only after commit | Commands are stores, so never speculative |
-| Uncached writes are posted | An MMIO write waits for every earlier write's acknowledgement |
+
+With the NPU and VPU, the same 318K cycles per token. The `order` test reads
+stale data without the fences (62 of 64 with slow MMIO), and the model's
+tokens go wrong without the one in `soc_wait`.
 
 ## Verification
 
@@ -115,11 +121,11 @@ Most rules came from a failure; the ordering tests fail without them.
 ## Layout
 
 ```
-rtl/           soc_top, D-side router, AXI bridges, arbiter, uncached decode,
+rtl/           soc_top, AXI bridges, arbiter, uncached decode,
                MMIO block, command queue, copy engine, NPU, VPU
 tb/            testbench (counters, console), AXI memory model
 sw/llm/        the model in C: fixed-point ops, forward pass (CPU, NPU, NPU + VPU builds)
-sw/common/     soc.h: MMIO addresses, commands, ordering helpers
+sw/common/     soc.h: MMIO addresses, commands, wait and fence
 sw/soc_tests/  self-checking tests of MMIO, ordering, copy engine, NPU, VPU
 sw/tests/      programs compared with the reference ISS (plus core/sw/tests)
 ref/           Python reference: float model, fixed-point model, ops, image export

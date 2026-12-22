@@ -1,17 +1,13 @@
 // soc.h: the SoC's MMIO and command interface (docs/spec.md, rtl/soc_pkg.sv)
 //
-// Rules for the core (out of order, RVWMO, FENCE is a no-op):
+// Rules for the core (out of order; regions in core/rtl/core_pkg.sv):
 //   - Shared buffers (SHARED_BASE..) are uncached; the core's own data stays
-//     in the first 64 KiB.
-//   - Commands are stores: the bridge sends an MMIO write only after every
-//     earlier write is acknowledged, so a doorbell follows its data.
-//   - After soc_wait(), read results through soc_after(): the address then
-//     depends on the DONE value, so the loads can't issue before it returns.
-//   - Poll loads are chained the same way (soc_wait): the core sends a
-//     committed store only when no load is ready to issue, so a plain spin
-//     loop can keep its own doorbell from ever leaving.
-//   - The core forwards a store's data to a younger load of the same address
-//     without going to the bus: don't read back a register just written.
+//     in the first 64 KiB. Shared loads may run ahead, like any load.
+//   - MMIO loads go in program order, never down a wrong path, and after
+//     every older store has left.
+//   - soc_fence(): later loads and stores wait until every earlier store is
+//     acknowledged. Use it before a command that reads data the core just
+//     wrote; soc_wait() ends with one, so results read after it are current.
 #ifndef SOC_H
 #define SOC_H
 
@@ -102,29 +98,16 @@ static inline void soc_matvec(const void *w, uint32_t ws, uint32_t rows, uint32_
     *cmd = (uint32_t)(uintptr_t)y;
 }
 
-// Zero that depends on c: add it to a result address
-static inline uint32_t soc_dep(uint32_t c)
+static inline void soc_fence(void)
 {
-    uint32_t z;
-    __asm__ volatile("sub %0, %1, %1" : "=r"(z) : "r"(c));
-    return z;
+    __asm__ volatile("fence" ::: "memory");
 }
 
-// p, with an address that depends on z
-#define soc_after(p, z) ((__typeof__(p))((uintptr_t)(p) + (z)))
-
-// Wait until unit's DONE reaches count (modulo 2^32); returns a zero that
-// depends on the last DONE value. Each poll's address depends on the one
-// before, so one poll is in flight at a time.
-static inline uint32_t soc_wait(uint32_t unit, uint32_t count)
+// Wait until unit's DONE reaches count (modulo 2^32)
+static inline void soc_wait(uint32_t unit, uint32_t count)
 {
-    volatile uint32_t *done = &UNIT_REG(unit, REG_DONE);
-    uint32_t d, z = 0;
-    do {
-        d = *soc_after(done, z);
-        z = soc_dep(d);
-    } while ((int32_t)(d - count) < 0);
-    return z;
+    while ((int32_t)(UNIT_REG(unit, REG_DONE) - count) < 0) {}
+    soc_fence();
 }
 
 

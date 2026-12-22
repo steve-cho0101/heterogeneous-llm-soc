@@ -438,3 +438,67 @@ Decisions as they were made: problem, options, choice, result.
   ordering rules the out-of-order core needs, verification, what's not done.
 - Step 8 (F2) skipped for now: results stay in cycles. The spec keeps the
   FPGA plan, marked not done.
+
+## Step 10: core changes for the interface
+
+- **Problem**: the core stayed unchanged, so the interface carried its
+  workarounds: a router splitting one data port and merging answers, an
+  MMIO-write rule in `word_axi`, result reads through an address that depends
+  on DONE (`soc_after`), and chained polls (`soc_wait`), since a spin loop
+  could keep its own doorbell in the store queue. The goal was simpler glue
+  and software, not speed (the CPU is 0.8K of 318K cycles per token).
+- **Options**: (a) keep the workarounds; (b) change the core: an uncached
+  port, MMIO loads not speculative, a FENCE that waits for write
+  acknowledgements; (c) as (b), but every uncached store waits for the last
+  one's acknowledgement instead of a FENCE.
+- **Choice: (b).** (c) would put a round trip on every command word.
+  Details and core tests in `core/docs/design-log.md`:
+  - `umem` port for everything above 64 KiB, with `umem_wack` per write
+    (`word_axi` passes AXI write responses back).
+  - Loads from `0x1000_0000`–`0x3FFF_FFFF` (MMIO, TOHOST) only from the ROB
+    head after older stores have left; shared memory is still read
+    speculatively.
+  - FENCE dispatches alone with the ROB empty, no store waiting and no
+    uncached write unacknowledged.
+- **SoC side**: `dmem_router` deleted; `word_axi` keeps its read-after-write
+  rule and drops the MMIO-write rule. `soc.h`: `soc_dep` and `soc_after`
+  gone, `soc_wait` is a plain loop ending in a fence, `soc_fence()` before a
+  command that reads what the CPU wrote (soc.h 154 -> 137 lines; 14 `D()`
+  uses gone from `model.c`).
+
+| Block | Before | After |
+|---|---|---|
+| dmem_router | 682 cells, 9 levels | removed |
+| word_axi | 739 cells, 13 levels | 722 cells, 10 levels |
+| core lsq (2-wide) | 13,065 cells, 62 levels | 14,614 cells, 79 levels |
+
+  The hardware is about 850 cells larger in all: the split and the ordering
+  moved into the core.
+
+### Tests
+
+| Check | Result |
+|---|---|
+| core: `make test` (with `io_order.S`), 16 unit testbenches, lint | pass, 0 warnings |
+| core: random programs with uncached RAM, COUNT, fenced SNAP (`--io`) | 590 pass, six configurations |
+| core: I/O-load rule or FENCE rule removed | 20 of 20 random programs fail |
+| SoC: `make test`, lint | 9/9 match, 0 warnings |
+| SoC: soc-test, small model (NPU and VPU builds), five configurations | pass |
+| SoC: fence removed from `soc_wait` (MMIO_LAT 60) | `order` 62/64 stale; model tokens wrong from position 5 |
+| `order` without fences | 53/64 (latency 1), 62/64 (MMIO_LAT 60) stale; 0 with |
+
+### Results (`make results`, latency 30)
+
+| Model | CPU only | + NPU | + NPU + VPU |
+|---|---|---|---|
+| small | 1.21M -> 1.19M | 308K -> 336K | 13.3K -> 13.4K |
+| stories15M | 99.0M -> 97.0M | 3.56M -> 3.94M | 318.2K -> 318.3K |
+
+- NPU + VPU: unchanged. Speedup 311x -> 305x, because CPU only got faster.
+- CPU only: the binary is identical; the 2% is the router's hop on every
+  uncached load (the weights are uncached).
+- NPU only: the fence before each matvec costs 1.1K cycles per token
+  (small: 336.4K with it, 335.3K with a `nop` in its place, same layout).
+  The rest is code layout: removing the fence instruction (a 4-byte shift)
+  gives 299.9K. This build moved 3.97M -> 3.56M on a layout change in step 7
+  too; shifting only the data (`.bss` padding) changes nothing.

@@ -6,9 +6,9 @@ CPU only: cycles when neither unit had a command.
 
 | Model | Configuration | Cycles per token | Speedup | NPU busy | VPU busy | CPU only | Output |
 |---|---|---:|---:|---:|---:|---:|---|
-| small | CPU only | 1,209.3K | 1x | – | – | 1,209.3K | matches |
-| small | CPU + NPU | 308.2K | 4x | 5.4K | – | 302.8K | matches |
-| small | CPU + NPU + VPU | 13.3K | 91x | 5.4K | 7.1K | 0.8K | matches |
-| stories15M | CPU only | 99,004.8K | 1x | – | – | 99,004.8K | matches |
-| stories15M | CPU + NPU | 3,564.1K | 28x | 280.5K | – | 3,283.6K | matches |
-| stories15M | CPU + NPU + VPU | 318.2K | 311x | 280.7K | 36.7K | 0.8K | matches |
+| small | CPU only | 1,189.3K | 1x | – | – | 1,189.3K | matches |
+| small | CPU + NPU | 336.4K | 4x | 5.4K | – | 331.1K | matches |
+| small | CPU + NPU + VPU | 13.4K | 89x | 5.4K | 7.1K | 0.9K | matches |
+| stories15M | CPU only | 97,000.2K | 1x | – | – | 97,000.2K | matches |
+| stories15M | CPU + NPU | 3,935.5K | 25x | 280.4K | – | 3,655.0K | matches |
+| stories15M | CPU + NPU + VPU | 318.3K | 305x | 280.7K | 36.7K | 0.9K | matches |

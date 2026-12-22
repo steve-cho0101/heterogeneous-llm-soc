@@ -91,13 +91,14 @@ int main(void)
         guard(Y, t->rows);
         const int32_t *rm = t->ss ? RM : RM + 5, *re = t->ss ? RE : RE + 5;
 
+        soc_fence();
         uint64_t t0 = soc_cycles();
         soc_matvec(W, ws_of(t), t->rows, t->cols, X, rm, re, t->ss, VS + 3, VS + 20, Y, 0, 0);
-        uint32_t z = soc_wait(UNIT_NPU, ++n);
+        soc_wait(UNIT_NPU, ++n);
         uint64_t t1 = soc_cycles();
 
         expect(t, vm, ve);
-        int e = check(t, soc_after(Y, z));
+        int e = check(t, Y);
         err |= e;
         soc_puts("npu: ");
         soc_putu(t->rows);
@@ -117,12 +118,13 @@ int main(void)
         fill(X, 1024);
         scales(t, &vm, &ve);
         for (uint32_t k = 0; k < 4; k++) guard(Y + 4096 * k, t->rows);
+        soc_fence();
         for (uint32_t k = 0; k < 4; k++)
             soc_matvec(W, ws_of(t), t->rows, t->cols, X, RM + 5, RE + 5, 0, VS + 3, VS + 20, Y + 4096 * k, 0, 0);
         n += 4;
-        uint32_t z = soc_wait(UNIT_NPU, n);
+        soc_wait(UNIT_NPU, n);
         expect(t, vm, ve);
-        for (uint32_t k = 0; k < 4; k++) err |= check(t, soc_after(Y + 4096 * k, z)) << 1;
+        for (uint32_t k = 0; k < 4; k++) err |= check(t, Y + 4096 * k) << 1;
     }
 
     // x arrives by the copy engine; the NPU command waits for it
@@ -136,12 +138,13 @@ int main(void)
         guard(Y, t->rows);
         // A long copy first (256 KiB, about 4K cycles), so x lands well after
         // the NPU command is in its queue
+        soc_fence();
         soc_copy(SHARED_BASE + 0x400000, SHARED_BASE + 0x440000, 0x40000, 0, 0);
         soc_copy((uint32_t)(uintptr_t)XS, (uint32_t)(uintptr_t)X, 1024, 0, 0);
         soc_matvec(W, ws_of(t), t->rows, t->cols, X, RM, RE, 1, VS + 3, VS + 20, Y, UNIT_COPY, nc + 2);
-        uint32_t z = soc_wait(UNIT_NPU, ++n);
+        soc_wait(UNIT_NPU, ++n);
         expect(t, vm, ve);
-        err |= check(t, soc_after(Y, z)) << 2;
+        err |= check(t, Y) << 2;
     }
 
     // A bad command (x not 64-byte aligned)

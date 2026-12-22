@@ -10,7 +10,9 @@ in simulation; an AWS F2 run is planned (step 8).
 - Generate text with a ~15M-parameter model, int8, on the CPU + NPU + VPU
 - Bit-exact against a Python reference of the same fixed-point model
 - Measure cycles per token: CPU only, CPU + NPU, CPU + NPU + VPU
-- Leave the core unchanged: everything new sits outside `core/`
+- Change the core only where the interface needs it (step 10): an uncached
+  port, MMIO loads only at the ROB head, a FENCE that waits for write
+  acknowledgements
 - Run once on AWS F2 and record tokens per second (not done: step 8)
 
 Not goals: training, floating point, batch serving, an OS, a long FPGA
@@ -222,8 +224,8 @@ forever.
 
 ## Talking to the accelerators
 
-The core is out of order and its loads are speculative, so the interface is
-designed to be safe without changing the core:
+The core is out of order and its loads are speculative. The interface is
+safe by its design, plus three things the core does for it (step 10):
 
 - **Commands are stores.** The core sends a store to memory only after it
   commits, so a command is never sent on a wrong path.
@@ -236,44 +238,35 @@ designed to be safe without changing the core:
 - **Commands are queued.** A store to a full queue waits. Each command can
   wait for another unit's count, so the units chain a whole token and the
   CPU polls once per token.
-- **Results are read after the count, by address dependency.** The core
-  sends a load as soon as its address is known, even past an unresolved
-  branch, and `FENCE` is a no-op, so a result load could run before the
-  final count returns (legal under RVWMO). The wait routine returns a zero
-  computed from the count, added to the result pointer. Measured (slow MMIO
-  reads): 60 of 64 results stale without it, none with it.
-- **Poll loads are chained the same way.** The core sends a committed store
-  only when no load is ready to issue (or its store queue is full). Once the
-  predictor learns a spin loop, poll loads keep coming and the doorbell
-  stores before the loop never leave: the copy test hung. Each poll's
-  address depends on the previous count (`soc_wait` in `sw/common/soc.h`),
-  so one poll is in flight at a time and stores drain meanwhile.
-- **Don't read back a register just written.** The core forwards a store's
-  data to a younger load of the same address without going to the bus, for
-  any address.
+- **MMIO loads are not speculative.** The core sends a load to
+  `0x1000_0000`–`0x3FFF_FFFF` only from the ROB head, after every older
+  store has left: polls go in order, a spin loop can't hold back its own
+  doorbell, and a register just written is read from the device, not
+  forwarded.
+- **Results are read after a fence.** Shared loads may still run ahead (past
+  the poll loop's branch), so `soc_wait` ends with `FENCE`; the core
+  dispatches it only once everything older is done. Measured (slow MMIO
+  reads): 62 of 64 results stale without it, none with it.
+- **Writes reach memory before the command does.** The CPU fences between
+  writing data and the command that reads it: `FENCE` also waits until
+  every uncached write is acknowledged (`word_axi` passes AXI write
+  responses back). Each accelerator waits for its own writes before
+  advancing its count.
 - **No caches between the CPU and the accelerators.** Shared buffers are in
   the uncached range, so nothing needs flushing.
-- **Writes reach memory before the command does.** The CPU's uncached path
-  waits for all its outstanding writes to be acknowledged before sending an
-  MMIO write. Each accelerator waits for its own writes before advancing its
-  count.
-- **Uncached reads wait for uncached writes.** The LSQ counts a store as in
-  memory once the port accepts it, but AXI does not order reads against
-  writes. The uncached path holds every read while any of its writes is
-  unacknowledged, so a load after a store to the same address sees it.
+- **Uncached reads wait for uncached writes.** AXI does not order reads
+  against writes, so `word_axi` holds every read while any of its writes is
+  unacknowledged: a load after a store to the same address sees it.
 
 ## Core configuration
 
-The core is used as is, from the submodule:
+The core comes from the submodule, with the step 10 changes:
 
 - `PRED=1` (bimodal) on the FPGA: TAGE is 40% of the core's cells, and the
   CPU's code here is simple loops. TAGE stays available for simulation.
 - `WIDTH=2`.
-- The I-cache and D-cache from the core repo; a router in front of the
-  D-cache sends the bypass ranges straight to the interconnect.
-- The core's data response port has no ready signal, so the router merges
-  D-cache and uncached answers through a small queue (at most 8 reads are
-  outstanding: the load queue's size).
+- The I-cache and D-cache from the core repo. The core sends addresses
+  below 64 KiB to the D-cache and the rest to its uncached port.
 - Bridges turn the core's request/response ports into AXI. Data reads carry
   ids and may return out of order, as the LSQ already allows.
 
@@ -309,8 +302,9 @@ As built:
    ordering rules, copy engine, NPU (10 shapes, queued, waits, bad command),
    VPU (127 commands against the C ops). Self-checking programs, not
    separate testbenches: they exercise the real command path.
-3. **Ordering**: a result read without the address dependency goes stale
-   with slow MMIO (`order` test); the other rules came from failures.
+3. **Ordering**: without the fences a result read goes stale (`order`
+   test, slow MMIO), and without the one in `soc_wait` the model's tokens
+   are wrong. The core's own tests check its side (step 10).
 4. **Small model** (2 layers, random weights) and **stories15M** (8
    tokens) end to end: tokens and a hash of every logit equal the
    reference, in all three configurations, under latency 1 to 100, jitter,
@@ -340,6 +334,8 @@ As built:
 8. AWS F2 (not done): core clock in Vivado, shell wrapper (XSIM), host
    program, build on a non-F2 instance, run, tokens per second
 9. Results and write-up (done: README, `docs/results.md`)
+10. Core changes for the interface: uncached port, MMIO loads at the ROB
+    head, FENCE; router and dependency tricks removed (done)
 
 ## Open questions
 

@@ -41,14 +41,11 @@
   <text class="sub" x="225" y="82">2-wide out of order, RV32IM (core/)</text>
   <rect class="box" x="60" y="150" width="120" height="48"/>
   <text class="title" x="120" y="179">I-cache</text>
-  <rect class="box" x="220" y="150" width="170" height="48"/>
-  <text class="title" x="305" y="171">D-side router</text>
-  <text class="sub" x="305" y="188">below 64 KiB: cached</text>
   <rect class="box" x="170" y="250" width="110" height="48"/>
   <text class="title" x="225" y="279">D-cache</text>
   <rect class="box" x="310" y="250" width="160" height="56"/>
   <text class="title" x="390" y="275">Uncached bridge</text>
-  <text class="sub" x="390" y="292">MMIO writes wait for acks</text>
+  <text class="sub" x="390" y="292">to AXI; write acks back</text>
   <rect class="box" x="310" y="350" width="160" height="48"/>
   <text class="title" x="390" y="379">Uncached decode</text>
   <rect class="box" x="310" y="440" width="90" height="40"/>
@@ -102,9 +99,10 @@
 
   <!-- ===================== Wires ===================== -->
   <path class="wire both" d="M120,96 V148"/>
-  <path class="wire both" d="M305,96 V148"/>
-  <path class="wire both" d="M260,198 V248"/>
-  <path class="wire both" d="M360,198 V248"/>
+  <path class="wire both" d="M225,96 V248"/>
+  <text class="note" x="231" y="175">below 64 KiB</text>
+  <path class="wire both" d="M360,96 V248"/>
+  <text class="note" x="366" y="175">the rest</text>
   <path class="wire both" d="M390,306 V348"/>
   <path class="wire both" d="M355,398 V438"/>
   <path class="wire both" d="M470,374 H558"/>

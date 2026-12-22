@@ -1,8 +1,8 @@
 // soc_top.sv
 //
 //   core --imem--> icache --> line_axi ------------------------------+
-//   core --dmem--> dmem_router --> dcache --> line_axi --------------+
-//                       \--> word_axi --> uc_demux --> mem ----------+--> axi_arbiter --> AXI port
+//   core --dmem--> dcache --> line_axi ------------------------------+
+//   core --umem--> word_axi --> uc_demux --> mem --------------------+--> axi_arbiter --> AXI port
 //                                            |   \--> error (0)      |     (memory: tb/axi_mem.sv
 //                                            \--> mmio               |      in simulation, DDR on F2)
 //                                                  |  units' registers
@@ -10,8 +10,9 @@
 //                                                  +--> npu ----------+   (with its own DMA)
 //                                                  +--> vpu ----------+   (with its own DMA)
 //
-// The core and caches are used unchanged from core/. A store to TOHOST_ADDR
-// ends the program; the value stored is the exit code (0 = pass).
+// The core and caches come from core/; the core splits its data accesses by
+// address (cached below 64 KiB, uncached above). A store to TOHOST_ADDR ends
+// the program; the value stored is the exit code (0 = pass).
 
 module soc_top
   import core_pkg::*;
@@ -43,10 +44,10 @@ module soc_top
 );
 
   // Core
-  mem_req_t   imem_req,  dmem_req;
-  logic       imem_req_ready, dmem_req_ready;
+  mem_req_t   imem_req,  dmem_req,  uc_req;
+  logic       imem_req_ready, dmem_req_ready, uc_req_ready, uc_wack;
   imem_resp_t imem_resp;
-  mem_resp_t  dmem_resp;
+  mem_resp_t  dmem_resp, uc_resp;
 
   core_top #(.PRED(PRED), .WIDTH(WIDTH)) u_core (
     .clk            (clk),
@@ -57,6 +58,10 @@ module soc_top
     .dmem_req       (dmem_req),
     .dmem_req_ready (dmem_req_ready),
     .dmem_resp      (dmem_resp),
+    .umem_req       (uc_req),
+    .umem_req_ready (uc_req_ready),
+    .umem_resp      (uc_resp),
+    .umem_wack      (uc_wack),
     .trace          (trace)
   );
 
@@ -77,26 +82,8 @@ module soc_top
     .stats       (ic_stats)
   );
 
-  // Data side
-  mem_req_t  dc_req,  uc_req;
-  logic      dc_req_ready, uc_req_ready, uc_resp_ready;
-  mem_resp_t dc_resp, uc_resp;
-
-  dmem_router u_router (
-    .clk           (clk),
-    .rst           (rst),
-    .req           (dmem_req),
-    .req_ready     (dmem_req_ready),
-    .resp          (dmem_resp),
-    .dc_req        (dc_req),
-    .dc_req_ready  (dc_req_ready),
-    .dc_resp       (dc_resp),
-    .uc_req        (uc_req),
-    .uc_req_ready  (uc_req_ready),
-    .uc_resp       (uc_resp),
-    .uc_resp_ready (uc_resp_ready)
-  );
-
+  // Data side: the core sends cached addresses to the D-cache, the rest to
+  // the uncached path
   line_req_t  dc_m_req;
   logic       dc_m_ready;
   line_resp_t dc_m_resp;
@@ -104,9 +91,9 @@ module soc_top
   dcache #(.BYTES(DC_BYTES), .MSHRS(MSHRS)) u_dcache (
     .clk         (clk),
     .rst         (rst),
-    .req         (dc_req),
-    .req_ready   (dc_req_ready),
-    .resp        (dc_resp),
+    .req         (dmem_req),
+    .req_ready   (dmem_req_ready),
+    .resp        (dmem_resp),
     .m_req       (dc_m_req),
     .m_req_ready (dc_m_ready),
     .m_resp      (dc_m_resp),
@@ -147,7 +134,7 @@ module soc_top
     .req        (uc_req),
     .req_ready  (uc_req_ready),
     .resp       (uc_resp),
-    .resp_ready (uc_resp_ready),
+    .wack       (uc_wack),
     .axi_req    (uc_axi_req),
     .axi_resp   (uc_axi_resp)
   );
@@ -236,9 +223,9 @@ module soc_top
     if (rst) begin
       halt      <= 1'b0;
       exit_code <= '0;
-    end else if (dmem_req.valid && dmem_req_ready && dmem_req.we && dmem_req.addr == TOHOST_ADDR) begin
+    end else if (uc_req.valid && uc_req_ready && uc_req.we && uc_req.addr == TOHOST_ADDR) begin
       halt      <= 1'b1;
-      exit_code <= dmem_req.wdata;
+      exit_code <= uc_req.wdata;
     end
   end
 

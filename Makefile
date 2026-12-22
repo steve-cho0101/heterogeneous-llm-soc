@@ -1,6 +1,6 @@
 # Build and test flow. Tools: Verilator 5, a RISC-V GCC, Python 3.
-# The core (core/, a submodule) is used unchanged: its RTL (minus its own
-# soc/ wrapper), test programs, linker script and reference model.
+# The core (core/, a submodule): its RTL (minus its own soc/ test system),
+# test programs, linker script and reference model.
 #
 #   make lint                 Verilator lint of the SoC RTL
 #   make sw                   build every program (core/sw/tests and sw/tests)
@@ -25,6 +25,8 @@
 #                             LLM_STEPS=8, LLM_PROMPT=<text or ids>)
 #   make results              cycles per token, three configurations, both models
 #                             (docs/results.md)
+#   make synth                Yosys: cells, SRAM bits and longest path per block
+#                             (scripts/synth.py; the VPU only with --only vpu)
 #   make clean
 #
 # Memory: MEM_LATENCY=30 cycles per access, plus 0..JITTER random cycles
@@ -69,13 +71,14 @@ TB       := tb/axi_mem.sv tb/soc_tb.sv
 
 VERILATOR_FLAGS := -Wall -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM --timing -j 0
 
-TESTS  := $(sort $(basename $(notdir $(wildcard $(CORE)/sw/tests/*.S $(CORE)/sw/tests/*.c sw/tests/*.S sw/tests/*.c))))
+# io_order needs the core's own test devices (core/rtl/soc/uc_dev.sv)
+TESTS  := $(filter-out io_order,$(sort $(basename $(notdir $(wildcard $(CORE)/sw/tests/*.S $(CORE)/sw/tests/*.c sw/tests/*.S sw/tests/*.c)))))
 SOC_TESTS := $(sort $(basename $(notdir $(wildcard sw/soc_tests/*.c))))
 CFLAGS := -march=rv32im_zicsr -mabi=ilp32 -O2 -nostdlib -nostartfiles -ffreestanding \
           -mno-relax -T $(CORE)/sw/common/link.ld
 
 .PHONY: all lint sw sim iss check test random urandom models ref-test ref-float-check ref-compare \
-        soc-test llm-host llm-sim llm-prep results clean
+        soc-test llm-host llm-sim llm-prep results synth clean
 .SECONDARY:
 
 all: lint
@@ -274,6 +277,9 @@ llm-prep: $(SIM_BIN) $(BUILD)/sw/$(LLM_ELF).hex $(LLM_IMG)
 
 results:
 	$(PYTHON) scripts/results.py
+
+synth:
+	$(PYTHON) scripts/synth.py
 
 llm-sim: $(SIM_BIN) $(BUILD)/sw/$(LLM_ELF).hex $(LLM_IMG)
 	$(SIM_BIN) +HEX=$(BUILD)/sw/$(LLM_ELF).hex +IMAGE=$(LLM_IMG) +CONSOLE=$(BUILD)/llm/$(LLM_RUN).soc.out \

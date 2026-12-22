@@ -11,8 +11,8 @@
 //   vectors (LLM_NPU only)          everything the NPU reads or writes
 //
 // Built with LLM_NPU, the matvecs run on the NPU (rtl/npu.sv). The CPU reads
-// an NPU result only through D(p): its address depends on the DONE count
-// the wait returned (sw/common/soc.h). Without LLM_NPU the small vectors are
+// an NPU result after soc_wait() (it ends with a fence), and fences before a
+// matvec that reads what it wrote (sw/common/soc.h). Without LLM_NPU the small vectors are
 // in .bss (cached) and op_matvec does the work: the CPU-only baseline. With
 // LLM_VPU as well, the element-wise ops run on the VPU too.
 
@@ -49,9 +49,7 @@ static uint64_t prof[P_N];
 #ifdef LLM_NPU
 #include "soc.h"
 
-static uint32_t z;                      // zero, dependent on the last DONE read
 static uint32_t npu_n;                  // NPU commands issued
-#define D(ptr) soc_after(ptr, z)
 
 #ifdef LLM_VPU
 // The units order themselves: each NPU command waits for every VPU command
@@ -73,22 +71,22 @@ static void vcmd(uint32_t op, const uint32_t *arg, uint32_t nargs) {
     vpu_n++;
 }
 
-static void vsync(void) { z = soc_wait(UNIT_VPU, vpu_n); }
+static void vsync(void) { soc_wait(UNIT_VPU, vpu_n); }
 #else
 typedef int32_t vs_t;                   // vector scale: the value
 static int32_t *vsc;                    // ... put in shared memory for the NPU
 
 static void mv(const int8_t *w, int ws, int rows, int cols, const int8_t *in,
                const int32_t *rm, const int32_t *re, int ss, vs_t vm, vs_t ve, int32_t *out) {
-    vsc[0] = vm;                        // the NPU reads it after this write is acknowledged
+    vsc[0] = vm;
     vsc[1] = ve;
+    soc_fence();                        // the scale and the CPU's vectors reach memory first
     PROF(P_MV, soc_matvec(w, (uint32_t)ws, (uint32_t)rows, (uint32_t)cols, in, rm, re, (uint32_t)ss,
                           vsc, vsc + 1, out, 0, 0);
-               z = soc_wait(UNIT_NPU, ++npu_n));
+               soc_wait(UNIT_NPU, ++npu_n));
 }
 #endif
 #else
-#define D(ptr) (ptr)
 #define mv op_matvec
 typedef int32_t vs_t;
 #endif
@@ -217,12 +215,12 @@ static void forward(int token, int pos) {
     matvec(&emb, H->vocab, dim, x8, m, e, logits);
 }
 
-// The next token, by the VPU; after it, the logits are readable through D()
+// The next token, by the VPU; after it, the logits are readable
 static int argmax_logits(void) {
     uint32_t a[] = {P(logits), H->vocab, P(sc + 4)};
     vcmd(VOP_ARGMAX, a, 3);
     vsync();
-    return D(sc)[4];
+    return sc[4];
 }
 #else
 static int32_t qs_m[MAX_HEADS], qs_e[MAX_HEADS];
@@ -253,39 +251,39 @@ static void forward(int token, int pos) {
         matvec(&L->wq, dim, dim, x8, m, e, q);
         matvec(&L->wk, dim, dim, x8, m, e, k);
         matvec(&L->wv, dim, dim, x8, m, e, v);
-        PROF(P_ROPE, op_rope(D(q), cos, sin, dim, hs));
-        PROF(P_ROPE, op_rope(D(k), cos, sin, dim, hs));
+        PROF(P_ROPE, op_rope(q, cos, sin, dim, hs));
+        PROF(P_ROPE, op_rope(k, cos, sin, dim, hs));
 
         // Per head (quantizing each head alone is the same as groups of hs)
         for (int h = 0; h < nh; h++) {
-            PROF(P_QUANT, op_quantize(D(k) + h * hs, hs, hs, Kl + (h * seq + pos) * hsp, 1,
+            PROF(P_QUANT, op_quantize(k + h * hs, hs, hs, Kl + (h * seq + pos) * hsp, 1,
                         kml + h * seq + pos, kel + h * seq + pos));
-            PROF(P_QUANT, op_quantize(D(v) + h * hs, hs, hs, VTl + h * hs * seq + pos, seq,
+            PROF(P_QUANT, op_quantize(v + h * hs, hs, hs, VTl + h * hs * seq + pos, seq,
                         vml + h * seq + pos, vel + h * seq + pos));
-            PROF(P_QUANT, op_quantize(D(q) + h * hs, hs, hs, q8 + h * hsp, 1, qs_m + h, qs_e + h));
+            PROF(P_QUANT, op_quantize(q + h * hs, hs, hs, q8 + h * hsp, 1, qs_m + h, qs_e + h));
         }
         for (int h = 0; h < nh; h++) {
             mv(Kl + h * seq * hsp, hsp, pos + 1, hs, q8 + h * hsp, kml + h * seq, kel + h * seq, 1,
                qs_m[h], qs_e[h], s);
-            PROF(P_SOFTMAX, op_softmax(D(s), pos + 1, p));
+            PROF(P_SOFTMAX, op_softmax(s, pos + 1, p));
             PROF(P_SCALES, op_mul_scales(p, vml + h * seq, vel + h * seq, 1, pos + 1, H->p_frac, pv));
             PROF(P_QUANT, op_quantize(pv, pos + 1, pos + 1, p8, 1, &m, &e));
             mv(VTl + h * hs * seq, seq, hs, pos + 1, p8, &H->p_row_m, &H->p_row_e, 0,
                m, e, att + h * hs);
         }
 
-        PROF(P_QUANT, quant(D(att), dim, &m, &e));
+        PROF(P_QUANT, quant(att, dim, &m, &e));
         matvec(&L->wo, dim, dim, x8, m, e, xb);
-        PROF(P_ADD, op_add(x, D(xb), dim, x));
+        PROF(P_ADD, op_add(x, xb, dim, x));
 
         PROF(P_NORM, op_rmsnorm(x, AT(const int32_t *, L->rms_ffn), dim, xb));
         PROF(P_QUANT, quant(xb, dim, &m, &e));
         matvec(&L->w1, hid, dim, x8, m, e, h1);
         matvec(&L->w3, hid, dim, x8, m, e, h3);
-        PROF(P_SILU, op_silu_mul(D(h1), D(h3), hid, g));
+        PROF(P_SILU, op_silu_mul(h1, h3, hid, g));
         PROF(P_QUANT, quant(g, hid, &m, &e));
         matvec(&L->w2, dim, hid, x8, m, e, xb);
-        PROF(P_ADD, op_add(x, D(xb), dim, x));
+        PROF(P_ADD, op_add(x, xb, dim, x));
     }
 
     PROF(P_NORM, op_rmsnorm(x, AT(const int32_t *, H->rms_final), dim, xb));
@@ -296,7 +294,7 @@ static void forward(int token, int pos) {
 
 static int argmax_logits(void) {
     int next;
-    PROF(P_ARGMAX, next = op_argmax(D(logits), H->vocab));
+    PROF(P_ARGMAX, next = op_argmax(logits, H->vocab));
     return next;
 }
 #endif
@@ -386,7 +384,7 @@ void llm_run(void) {
         forward(token, (int)pos);
         int best = argmax_logits();      // VPU build: also makes the logits readable
         llm_mark(0x80000000u | pos);     // the hash is a check, not the model: timed apart
-        PROF(P_HASH, hash_logits(D(logits), H->vocab));
+        PROF(P_HASH, hash_logits(logits, H->vocab));
         int next = pos + 1 < H->n_prompt ? prompt[pos + 1] : best;
         if (next == BOS) break;
         llm_putc(',');
