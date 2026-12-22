@@ -77,6 +77,9 @@ module soc_tb
   int     trace_fd = 0;
   int     seed;
   longint npu_busy, vpu_busy;   // cycles each unit had a command
+  longint both_busy, idle;      // cycles both had one; neither had one
+  longint npu_beats;            // read beats the NPU took
+  longint vpu_prof [16][32];    // VPU busy cycles by opcode and phase
   bit     ended;           // the store to TOHOST has committed
   longint end_cycles;
   logic [31:0] image [RAM_BYTES / 4];
@@ -110,6 +113,8 @@ module soc_tb
   initial begin
     rst = 1'b1;
     cycles = 0;  retired = 0;  ended = 1'b0;  end_cycles = 0;  npu_busy = 0;  vpu_busy = 0;
+    both_busy = 0;  idle = 0;  npu_beats = 0;
+    foreach (vpu_prof[i, j]) vpu_prof[i][j] = 0;
     if (!$value$plusargs("HEX=%s", hex_file)) $fatal(1, "missing +HEX=<program.hex>");
     if (!$value$plusargs("MAX_CYCLES=%d", max_cycles)) max_cycles = 100000;
     if ($value$plusargs("SEED=%d", seed)) void'($urandom(seed));
@@ -141,9 +146,14 @@ module soc_tb
       else                 $write("%c", console_byte);
     end
     if (!rst && mark_valid)
-      $display("MARK %0d %0d npu_busy=%0d vpu_busy=%0d", $signed(mark_value), cycles, npu_busy, vpu_busy);
+      $display("MARK %0d %0d npu_busy=%0d vpu_busy=%0d both_busy=%0d idle=%0d npu_beats=%0d",
+               $signed(mark_value), cycles, npu_busy, vpu_busy, both_busy, idle, npu_beats);
     if (!rst && dut.u_npu.busy) npu_busy <= npu_busy + 1;
     if (!rst && dut.u_vpu.busy) vpu_busy <= vpu_busy + 1;
+    if (!rst && dut.u_npu.busy && dut.u_vpu.busy) both_busy <= both_busy + 1;
+    if (!rst && !dut.u_npu.busy && !dut.u_vpu.busy) idle <= idle + 1;
+    if (!rst && dut.u_vpu.busy) vpu_prof[dut.u_vpu.op][dut.u_vpu.ph] <= vpu_prof[dut.u_vpu.op][dut.u_vpu.ph] + 1;
+    if (!rst && dut.u_npu.axi_resp.r.valid && dut.u_npu.axi_req.r_ready) npu_beats <= npu_beats + 1;
   end
 
   always @(posedge clk) begin
@@ -183,6 +193,7 @@ module soc_tb
                  dut.u_core.perf.flushes, MEM_LAT, JITTER, WR_DELAY);
         $display("  I-cache: %0d accesses, %0d misses; D-cache: %0d accesses, %0d misses, %0d writebacks",
                  ic_stats.accesses, ic_stats.misses, dc_stats.accesses, dc_stats.misses, dc_stats.writebacks);
+        foreach (vpu_prof[i, j]) if (vpu_prof[i][j] != 0) $display("VPROF %0d %0d %0d", i, j, vpu_prof[i][j]);
         if (exit_code == 0) begin
           $display("PASS");
           $finish;

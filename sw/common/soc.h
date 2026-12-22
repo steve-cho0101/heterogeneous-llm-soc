@@ -78,11 +78,12 @@ static inline void soc_cmd(uint32_t unit, uint32_t op, uint32_t wait_unit, uint3
 #define SOC_PTR(p) ((uint32_t)(uintptr_t)(p))
 
 // NPU MATVEC (rtl/npu.sv): y[r] = rescale(sum_c w[r*ws + c] * x[c]) with row
-// scale (rm, re)[r * ss] (ss 0 or 1) and vector scale (vm, ve). w, ws, x, y
-// multiples of 64; rm, re 64-byte aligned when ss is 1.
+// scale (rm, re)[r * ss] (ss 0 or 1) and vector scale (*vm, *ve), all read
+// from memory. w, ws, x, y multiples of 64; rm, re 64-byte aligned when ss
+// is 1; the rest word aligned.
 static inline void soc_matvec(const void *w, uint32_t ws, uint32_t rows, uint32_t cols,
                               const void *x, const void *rm, const void *re, uint32_t ss,
-                              int32_t vm, int32_t ve, void *y,
+                              const void *vm, const void *ve, void *y,
                               uint32_t wait_unit, uint32_t wait_count)
 {
     volatile uint32_t *cmd = &UNIT_REG(UNIT_NPU, REG_CMD);
@@ -96,8 +97,8 @@ static inline void soc_matvec(const void *w, uint32_t ws, uint32_t rows, uint32_
     *cmd = (uint32_t)(uintptr_t)rm;
     *cmd = (uint32_t)(uintptr_t)re;
     *cmd = ss;
-    *cmd = (uint32_t)vm;
-    *cmd = (uint32_t)ve;
+    *cmd = (uint32_t)(uintptr_t)vm;
+    *cmd = (uint32_t)(uintptr_t)ve;
     *cmd = (uint32_t)(uintptr_t)y;
 }
 

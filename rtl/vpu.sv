@@ -287,14 +287,16 @@ module vpu
     c_end <= hi >> 4;
   endtask
 
-  task automatic start_div(logic [2:0] what, logic [63:0] num, logic [63:0] den);
+  // num / den, one quotient bit per cycle. The quotient is known to be below
+  // 2**qbits, so its higher bits are 0 and the remainder starts as num >> qbits.
+  task automatic start_div(logic [2:0] what, logic [63:0] num, logic [63:0] den, logic [6:0] qbits);
     ph <= PH_DIV;
     div_what <= what;
     dv_n <= num;
     dv_d <= den;
     dv_q <= '0;
-    dv_r <= '0;
-    dv_i <= 7'd64;
+    dv_r <= qbits == 7'd64 ? '0 : 65'(num) >> qbits;
+    dv_i <= qbits;
   endtask
 
   // Store `bytes` of O to the aligned address y
@@ -559,16 +561,16 @@ module vpu
               // v = ss / n + eps, then 1 / sqrt(v), normalized
               automatic logic signed [127:0] tot = 128'(acc64) + ss;
               automatic logic [63:0] s64 = tot > 128'sh7FFF_FFFF_FFFF_FFFF ? 64'h7FFF_FFFF_FFFF_FFFF : tot[63:0];
-              start_div(D_SSN, s64, 64'(n));
+              start_div(D_SSN, s64, 64'(n), 7'd64);
             end
             PS_MAX:  begin acc64 <= '0; start_pass(PS_EXP, 0, n - 1); end
-            PS_EXP:  start_div(D_RECIP, 64'd1 << 46, 64'(acc64 + esum));
+            PS_EXP:  start_div(D_RECIP, 64'd1 << 46, 64'(acc64 + esum), 7'd31);  // <= 2**30
             PS_QMAX: begin
               automatic logic [63:0] m = qm_ > 64'h7FFF_FFFF ? 64'h7FFF_FFFF : qm_;
               automatic int b = bitlen64(m);
               qm <= m;
               qb <= b;
-              start_div(D_QUANT, 64'd127 << (b + 23), m);
+              start_div(D_QUANT, 64'd127 << (b + 23), m, 7'd31);           // < 127 * 2**24
             end
             PS_QOUT: begin
               st_i <= '0;
@@ -618,7 +620,7 @@ module vpu
             sq_r <= (sq_r >> 1) + sq_bit;
           end else sq_r <= sq_r >> 1;
           sq_bit <= sq_bit >> 2;
-        end else start_div(D_INV, 64'd1 << 60, sq_r);
+        end else start_div(D_INV, 64'd1 << 60, sq_r, 7'd31);
       end
 
       // ---- Stores ----

@@ -3,7 +3,7 @@
 
     python3 scripts/llm_report.py <sim log> <console output> <expected> [tokenizer.bin]
 
-The log has "MARK <pos> <cycle> npu_busy=<n> vpu_busy=<n>" at the start of
+The log has "MARK <pos> <cycle> <counter>=<n> ..." at the start of
 each position, "MARK <0x80000000 | pos> ..." where the logit hash (a check,
 not the model) starts, and "MARK -1 ..." at the end (sw/llm/model.c). Cycles
 per token are reported with and without the hash. The console has the tokens and
@@ -42,10 +42,13 @@ def main() -> None:
             model = sum(per) - sum(hashes)
             print(f"  without the logit hash (a check): {model / n:.0f} per token; "
                   f"hash {sum(hashes) / n:.0f}")
-        for unit in ("npu_busy", "vpu_busy"):
-            busy = (starts[-1][2].get(unit, 0) - starts[0][2].get(unit, 0)) / n
-            if busy:
-                print(f"  {unit.split('_')[0].upper()} busy {busy:.0f} cycles per token")
+        # Counters over the model's time (position start to hash start, if timed)
+        spans = [(a, b) for a, b in zip(marks, marks[1:]) if a[0] >= 0 and (b[0] < -1 or not hashes)]
+        per_tok = {k: sum(b[2][k] - a[2][k] for a, b in spans) / n for k in starts[0][2]}
+        for k, what in (("npu_busy", "NPU busy"), ("vpu_busy", "VPU busy"), ("both_busy", "both busy"),
+                        ("idle", "both idle (CPU only)"), ("npu_beats", "NPU read beats")):
+            if per_tok.get(k):
+                print(f"  {what} {per_tok[k]:.0f} {'per token' if k == 'npu_beats' else 'cycles per token'}")
     if prof and len(marks) >= 2:
         n = len(marks) - 1
         total = starts[-1][1] - starts[0][1]

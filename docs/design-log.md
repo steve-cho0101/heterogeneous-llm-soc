@@ -368,3 +368,65 @@ Decisions as they were made: problem, options, choice, result.
 - stories15M: 295x CPU only, 11.8x the NPU alone. The NPU is now 84% of a
   token, close to the spec's estimate of about 240K cycles of matvec.
 - With the hash: 1.69M per token (hash 1.35M).
+
+## Step 7: full system, where the time goes
+
+### Measure first
+
+- Testbench counters per token (model time, without the hash): NPU busy,
+  VPU busy, both busy, neither busy (CPU only), NPU read beats, and VPU busy
+  cycles by opcode and phase.
+- stories15M, NPU + VPU, before the changes below (335.0K per token):
+
+| | Cycles |
+|---|---|
+| NPU busy | 280.7K (270K read beats: the port is 96% busy while it works) |
+| VPU busy | 43.8K: divide 13.8K (quantize 11.0K), load 13.2K, write acks 6.5K, passes 5.1K, store 3.4K |
+| CPU only | 10.6K: about 67 waits per token to read a quantize scale |
+| Both busy | 0: the wait fields serialize the units |
+
+- Floor: 261K weight beats per token as stored. 24K of them are padding
+  (288-byte rows padded to 320); 237K without it.
+
+### Divider: start at the quotient's top bit
+
+- **Problem**: the scalar divider takes 64 cycles, one bit each, but
+  quantize, softmax and rmsnorm's 1/r have quotients below 2^31.
+- **Choice**: start the remainder at num >> 31 and run 31 steps (bounds in
+  `ref/fixed_ops.py`'s docstrings). The sum of squares / n keeps 64.
+- **Result**: VPU 43.8K -> 36.7K per token.
+
+### Vector scale by address
+
+- **Problem**: a matvec's command words carried its vector scale, so the
+  CPU waited for each quantize to read the scale before sending the matvec.
+- **Options**: keep the waits; let the VPU write the NPU's queue; let the
+  NPU read the scale from memory.
+- **Choice**: the NPU reads it (`vm`, `ve` are addresses, word aligned), two
+  more beats per command. The quantize writes it, the matvec waits for the
+  VPU anyway; the next quantize waits for that matvec, so it can't be
+  overwritten early. The CPU waits only for the token.
+- **Result**: CPU-only time 10.6K -> 0.8K per token. The NPU's wait on the
+  VPU is now required: without it, the output mismatches (step 6: it still
+  matched, the CPU wait covered it).
+
+### Not done
+
+- Row padding (24K beats, 7%): needs the NPU to realign weight rows.
+- Overlapping the units: both busy is 0. The chain within a token is mostly
+  serial; per-head attention and RoPE could overlap the NPU with finer wait
+  counts. The VPU (36.7K) is the rest of the gap.
+
+### Results (`make results`, docs/results.md; latency 30, without the hash)
+
+| Model | CPU only | + NPU | + NPU + VPU | NPU busy |
+|---|---|---|---|---|
+| small | 1.21M | 308K | 13.3K | 5.4K |
+| stories15M | 99.0M | 3.56M | 318K | 281K (88%) |
+
+- stories15M: 311x CPU only (step 6: 295x). Within 22% of the stored
+  weight floor (261K beats), 34% of the unpadded one (237K).
+- The NPU-only build also got faster (stories15M 3.97M -> 3.56M, small
+  336K -> 308K) with no change to its work: data moved 188 bytes as the
+  code grew, D-cache misses 1002 -> 338 on the small model. A layout
+  effect, not fully explained; not a design result.

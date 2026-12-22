@@ -43,6 +43,10 @@ git submodule update --init
 - Step 6 done: the VPU (element-wise ops, softmax, norms, quantize, argmax).
   stories15M with NPU and VPU: 335K cycles per token (98.9M CPU only),
   matching the reference.
+- Step 7: measured where a token's cycles go; the NPU reads its vector
+  scale from memory (the CPU waits only for the token) and the VPU's
+  divider is shorter. stories15M: 318K cycles per token, 311x CPU only;
+  `make results` writes [docs/results.md](docs/results.md).
 
 ```
 rtl/        soc_top, D-side router, AXI bridges, arbiter, uncached decode,
@@ -84,6 +88,7 @@ make llm-sim LLM_MODEL=stories15M LLM_STEPS=2 MAX_CYCLES=600000000
 make llm-sim LLM_NPU=1 LLM_MODEL=stories15M LLM_STEPS=8 MAX_CYCLES=600000000   # matvecs on the NPU
 make llm-sim LLM_VPU=1 LLM_MODEL=stories15M LLM_STEPS=8 MAX_CYCLES=600000000   # NPU and VPU
 make llm-sim LLM_NPU=1 LLM_PROF=1 ...   # NPU build, CPU time per kind of op
+make results                    # all three configurations, both models -> docs/results.md (~20 min)
 ```
 
 The reference also needs numpy and pytest.

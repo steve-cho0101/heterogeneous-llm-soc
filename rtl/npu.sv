@@ -5,11 +5,13 @@
 //
 // Command MATVEC (opcode 1, 13 words): header, wait, then
 //   w, w_stride, rows, cols, x, rm, re, s_stride, vm, ve, y
-//   y[r] = sat32(rs(sat32(rs(acc[r] * rm[r], re[r] - 16)) * vm, ve)),
+//   y[r] = sat32(rs(sat32(rs(acc[r] * rm[r], re[r] - 16)) * *vm, *ve)),
 //   acc[r] = sum_c w[r * w_stride + c] * x[c]           (int8, int32 sum)
 // w, w_stride, x and y are multiples of 64; cols <= MAX_COLS. Row scales:
 // s_stride 1, rm and re 64-byte aligned (one per row); or s_stride 0, one
-// scale for every row (rm, re word aligned). Bad commands set STATUS bit 0
+// scale for every row (rm, re word aligned). The vector scale is read from
+// memory too (vm, ve word aligned), so a VPU quantize can supply it without
+// the CPU reading it. Bad commands set STATUS bit 0
 // and still complete.
 //
 // Split-K matvec (generation is memory bound: one weight byte per MAC):
@@ -83,7 +85,8 @@ module npu
 
   wire [31:0] c_rows = cmd[4], c_cols = cmd[5], c_ss = cmd[9];
   wire ok = cmd[0][7:0] == OP_MATVEC && cmd[2][5:0] == 0 && cmd[3][5:0] == 0 &&
-            cmd[6][5:0] == 0 && cmd[12][5:0] == 0 && c_rows != 0 && c_cols != 0 &&
+            cmd[6][5:0] == 0 && cmd[12][5:0] == 0 && cmd[10][1:0] == 0 && cmd[11][1:0] == 0 &&
+            c_rows != 0 && c_cols != 0 &&
             c_cols <= MAX_COLS && c_ss <= 1 &&
             (c_ss == 1 ? cmd[7][5:0] == 0 && cmd[8][5:0] == 0 : cmd[7][1:0] == 0 && cmd[8][1:0] == 0);
   assign cmd_ready = !busy;
@@ -92,7 +95,7 @@ module npu
   // ---- The walk: what to read, and in what order to use it ---------------------
   // Issue (reads) and dispatch (use) walk the same sequence; reads return in
   // order (one AXI id), so dispatch pairs each item with the next beat.
-  typedef enum logic [2:0] { P_X, P_SM0, P_SE0, P_GSM, P_GSE, P_W, P_FLUSH, P_END } phase_t;
+  typedef enum logic [3:0] { P_X, P_VM, P_VE, P_SM0, P_SE0, P_GSM, P_GSE, P_W, P_FLUSH, P_END } phase_t;
   typedef struct packed {
     phase_t      ph;
     logic [31:0] n;                     // x beat, or flush step
@@ -117,7 +120,9 @@ module npu
   function automatic pos_t next_pos(pos_t p, mv_t m);
     case (p.ph)
       P_X:     if (p.n + 1 < m.nb) p.n = p.n + 1;
-               else if (m.ss == 0) p.ph = P_SM0;
+               else p.ph = P_VM;
+      P_VM:    p.ph = P_VE;
+      P_VE:    if (m.ss == 0) p.ph = P_SM0;
                else p = group_start(p, m, 0);
       P_SM0:   p.ph = P_SE0;
       P_SE0:   p = group_start(p, m, 0);
@@ -139,7 +144,7 @@ module npu
 
   function automatic logic needs_read(pos_t p, mv_t m);
     case (p.ph)
-      P_X, P_SM0, P_SE0, P_GSM, P_GSE: return 1'b1;
+      P_X, P_VM, P_VE, P_SM0, P_SE0, P_GSM, P_GSE: return 1'b1;
       P_W:     return row_ok(p, m);
       default: return 1'b0;
     endcase
@@ -148,6 +153,8 @@ module npu
   function automatic logic [31:0] read_addr(pos_t p, mv_t m);
     case (p.ph)
       P_X:     return m.x + {p.n[25:0], 6'b0};
+      P_VM:    return {m.vm[31:6], 6'b0};
+      P_VE:    return {m.ve[31:6], 6'b0};
       P_SM0:   return {m.rm[31:6], 6'b0};
       P_SE0:   return {m.re[31:6], 6'b0};
       P_GSM:   return m.rm + {p.g[25:0], 6'b0};
@@ -184,6 +191,7 @@ module npu
   logic [$clog2(SFD):0]   sf_n;
   logic [31:0] m_beat [COLS];           // GSM beat, until GSE completes the entry
   logic [31:0] k_m, k_e;                // the one scale when s_stride is 0
+  logic [31:0] v_m, v_e;                // the vector scale
 
   // Write FIFO; the array steps only while it has room for what may come
   logic [$clog2(WFD):0] wf_n;
@@ -333,6 +341,8 @@ module npu
           P_X:   for (int k = 0; k < 64; k++)
                    if ({dp.n[25:0], 6'(k)} < MAX_COLS)
                      xbuf[{dp.n[25:0], 6'(k)}] <= rd_head[8 * k +: 8];
+          P_VM:  v_m <= rd_head[32 * c.vm[5:2] +: 32];
+          P_VE:  v_e <= rd_head[32 * c.ve[5:2] +: 32];
           P_SM0: k_m <= rd_head[32 * c.rm[5:2] +: 32];
           P_SE0: k_e <= rd_head[32 * c.re[5:2] +: 32];
           P_GSM: for (int j = 0; j < COLS; j++) m_beat[j] <= rd_head[32 * j +: 32];
@@ -383,13 +393,13 @@ module npu
       if (s1_v) begin
         s2_j <= s1_j;
         s2_g <= s1_g;
-        s2_p <= 64'(sat32(rs(s1_p, s1_sh))) * 64'($signed(c.vm));
+        s2_p <= 64'(sat32(rs(s1_p, s1_sh))) * 64'($signed(v_m));
       end
       s3_v <= s2_v;
       if (s2_v) begin
         s3_j <= s2_j;
         s3_g <= s2_g;
-        s3_y <= sat32(rs(s2_p, 6'(c.ve)));
+        s3_y <= sat32(rs(s2_p, 6'(v_e)));
       end
       if (s3_v) ybeat[s3_j] <= s3_y;
 

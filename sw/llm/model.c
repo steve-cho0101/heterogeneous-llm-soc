@@ -54,12 +54,14 @@ static uint32_t npu_n;                  // NPU commands issued
 
 #ifdef LLM_VPU
 // The units order themselves: each NPU command waits for every VPU command
-// issued before it, and each VPU command for every NPU command. The CPU
-// waits only to read a value (a scale for the next matvec, the token).
+// issued before it, and each VPU command for every NPU command. Matvecs read
+// their vector scale where the VPU's quantize wrote it, so the CPU waits only
+// for the token.
 static uint32_t vpu_n;                  // VPU commands issued
+typedef const int32_t *vs_t;            // vector scale: where it is
 
 static void mv(const int8_t *w, int ws, int rows, int cols, const int8_t *in,
-               const int32_t *rm, const int32_t *re, int ss, int32_t vm, int32_t ve, int32_t *out) {
+               const int32_t *rm, const int32_t *re, int ss, vs_t vm, vs_t ve, int32_t *out) {
     soc_matvec(w, (uint32_t)ws, (uint32_t)rows, (uint32_t)cols, in, rm, re, (uint32_t)ss,
                vm, ve, out, UNIT_VPU, vpu_n);
     npu_n++;
@@ -72,20 +74,26 @@ static void vcmd(uint32_t op, const uint32_t *arg, uint32_t nargs) {
 
 static void vsync(void) { z = soc_wait(UNIT_VPU, vpu_n); }
 #else
+typedef int32_t vs_t;                   // vector scale: the value
+static int32_t *vsc;                    // ... put in shared memory for the NPU
+
 static void mv(const int8_t *w, int ws, int rows, int cols, const int8_t *in,
-               const int32_t *rm, const int32_t *re, int ss, int32_t vm, int32_t ve, int32_t *out) {
+               const int32_t *rm, const int32_t *re, int ss, vs_t vm, vs_t ve, int32_t *out) {
+    vsc[0] = vm;                        // the NPU reads it after this write is acknowledged
+    vsc[1] = ve;
     PROF(P_MV, soc_matvec(w, (uint32_t)ws, (uint32_t)rows, (uint32_t)cols, in, rm, re, (uint32_t)ss,
-                          vm, ve, out, 0, 0);
+                          vsc, vsc + 1, out, 0, 0);
                z = soc_wait(UNIT_NPU, ++npu_n));
 }
 #endif
 #else
 #define D(ptr) (ptr)
 #define mv op_matvec
+typedef int32_t vs_t;
 #endif
 
 static void matvec(const llm_matrix_t *mat, int rows, int cols, const int8_t *in,
-                   int32_t vm, int32_t ve, int32_t *out) {
+                   vs_t vm, vs_t ve, int32_t *out) {
     mv(AT(const int8_t *, mat->w), (int)A64(cols), rows, cols, in, AT(const int32_t *, mat->m),
        AT(const int32_t *, mat->e), 1, vm, ve, out);
 }
@@ -106,14 +114,11 @@ static int32_t *qsm, *qse;              // q's scale per head
 
 #define P SOC_PTR
 
-// Quantize to x8 and read the scale (the next matvec's command needs it)
-static void quant_x8(const int32_t *in, int n, int32_t *m, int32_t *e) {
+// Quantize to x8; its scale goes to sc[0], sc[1], where the next matvecs read it
+static void quant_x8(const int32_t *in, int n) {
     uint32_t a[] = {P(in), (uint32_t)n, (uint32_t)n, P(x8), 1, 0, P(sc), P(sc + 1), 0,
                     (uint32_t)H->inv127_m, (uint32_t)H->inv127_e};
     vcmd(VOP_QUANTIZE, a, 11);
-    vsync();
-    *m = D(sc)[0];
-    *e = D(sc)[1];
 }
 
 static void vquant(const int32_t *in, int n, int group, const void *q, int es, int gs,
@@ -143,7 +148,7 @@ static void forward(int token, int pos) {
     const llm_layer_t *layers = AT(const llm_layer_t *, H->layers);
     const int32_t *cos = AT(const int32_t *, H->rope_cos) + pos * (hs / 2);
     const int32_t *sin = AT(const int32_t *, H->rope_sin) + pos * (hs / 2);
-    int32_t m, e, qm[MAX_HEADS], qe[MAX_HEADS];
+    vs_t m = sc, e = sc + 1;            // x8's scale
 
     {
         uint32_t a[] = {P(AT(const int8_t *, H->emb_w) + token * A64(dim)), (uint32_t)dim,
@@ -159,7 +164,7 @@ static void forward(int token, int pos) {
         int32_t *vml = v_m + l * nh * seq, *vel = v_e + l * nh * seq;
 
         vrmsnorm(x, L->rms_att, dim, xb);
-        quant_x8(xb, dim, &m, &e);
+        quant_x8(xb, dim);
         matvec(&L->wq, dim, dim, x8, m, e, q);
         matvec(&L->wk, dim, dim, x8, m, e, k);
         matvec(&L->wv, dim, dim, x8, m, e, v);
@@ -168,16 +173,14 @@ static void forward(int token, int pos) {
             uint32_t a[] = {P(t), P(cos), P(sin), (uint32_t)dim, (uint32_t)hs, P(t)};
             vcmd(VOP_ROPE, a, 6);
         }
-        // Per head: K rows, V^T columns (strided bytes), q (read its scales)
+        // Per head: K rows, V^T columns (strided bytes), q (its scales per head)
         vquant(k, dim, hs, Kl + pos * hsp, 1, seq * hsp, kml + pos, kel + pos, 4 * seq);
         vquant(v, dim, hs, VTl + pos, seq, hs * seq, vml + pos, vel + pos, 4 * seq);
         vquant(q, dim, hs, q8, 1, hsp, qsm, qse, 4);
-        vsync();
-        for (int h = 0; h < nh; h++) { qm[h] = D(qsm)[h]; qe[h] = D(qse)[h]; }
 
         for (int h = 0; h < nh; h++) {
             mv(Kl + h * seq * hsp, hsp, pos + 1, hs, q8 + h * hsp, kml + h * seq, kel + h * seq, 1,
-               qm[h], qe[h], s);
+               qsm + h, qse + h, s);
             {
                 uint32_t a[] = {P(s), (uint32_t)(pos + 1), P(p), P(AT(const uint32_t *, H->exp2_lut)),
                                 (uint32_t)H->log2e, H->exp2_bits};
@@ -189,27 +192,26 @@ static void forward(int token, int pos) {
                 vcmd(VOP_MULSC, a, 6);
             }
             vquant(pv, pos + 1, pos + 1, p8, 1, 0, sc + 2, sc + 3, 0);
-            vsync();
             mv(VTl + h * hs * seq, seq, hs, pos + 1, p8, &H->p_row_m, &H->p_row_e, 0,
-               D(sc)[2], D(sc)[3], att + h * hs);
+               sc + 2, sc + 3, att + h * hs);
         }
 
-        quant_x8(att, dim, &m, &e);
+        quant_x8(att, dim);
         matvec(&L->wo, dim, dim, x8, m, e, xb);
         v2(VOP_ADD, x, xb, dim, x);
 
         vrmsnorm(x, L->rms_ffn, dim, xb);
-        quant_x8(xb, dim, &m, &e);
+        quant_x8(xb, dim);
         matvec(&L->w1, hid, dim, x8, m, e, h1);
         matvec(&L->w3, hid, dim, x8, m, e, h3);
         v2(VOP_SILU, h1, h3, hid, g);
-        quant_x8(g, hid, &m, &e);
+        quant_x8(g, hid);
         matvec(&L->w2, dim, hid, x8, m, e, xb);
         v2(VOP_ADD, x, xb, dim, x);
     }
 
     vrmsnorm(x, H->rms_final, dim, xb);
-    quant_x8(xb, dim, &m, &e);
+    quant_x8(xb, dim);
     llm_matrix_t emb = {H->emb_w, H->emb_m, H->emb_e};
     matvec(&emb, H->vocab, dim, x8, m, e, logits);
 }
@@ -360,6 +362,8 @@ void llm_run(void) {
     sc  = (int32_t *)carve(&at, 64);
     qsm = (int32_t *)carve(&at, 4 * MAX_HEADS);
     qse = (int32_t *)carve(&at, 4 * MAX_HEADS);
+#else
+    vsc = (int32_t *)carve(&at, 64);
 #endif
 #else
     x = x_;  xb = xb_;  q = q_;  k = k_;  v = v_;  att = att_;

@@ -23,6 +23,8 @@
 #   make llm-sim              ... on the SoC in simulation: output vs the reference,
 #                             cycles per token (LLM_MODEL=small|stories15M,
 #                             LLM_STEPS=8, LLM_PROMPT=<text or ids>)
+#   make results              cycles per token, three configurations, both models
+#                             (docs/results.md)
 #   make clean
 #
 # Memory: MEM_LATENCY=30 cycles per access, plus 0..JITTER random cycles
@@ -73,7 +75,7 @@ CFLAGS := -march=rv32im_zicsr -mabi=ilp32 -O2 -nostdlib -nostartfiles -ffreestan
           -mno-relax -T $(CORE)/sw/common/link.ld
 
 .PHONY: all lint sw sim iss check test random urandom models ref-test ref-float-check ref-compare \
-        soc-test llm-host llm-sim clean
+        soc-test llm-host llm-sim llm-prep results clean
 .SECONDARY:
 
 all: lint
@@ -267,6 +269,11 @@ llm-host: $(BUILD)/llm/host $(LLM_IMG)
 	$(BUILD)/llm/host $(LLM_IMG) > $(BUILD)/llm/$(LLM_NAME).host.out
 	@cmp -s $(BUILD)/llm/$(LLM_NAME).host.out $(LLM_IMG:.img=.expected) && echo "host output matches the reference" \
 	  || (echo "MISMATCH"; diff $(BUILD)/llm/$(LLM_NAME).host.out $(LLM_IMG:.img=.expected); exit 1)
+
+llm-prep: $(SIM_BIN) $(BUILD)/sw/$(LLM_ELF).hex $(LLM_IMG)
+
+results:
+	$(PYTHON) scripts/results.py
 
 llm-sim: $(SIM_BIN) $(BUILD)/sw/$(LLM_ELF).hex $(LLM_IMG)
 	$(SIM_BIN) +HEX=$(BUILD)/sw/$(LLM_ELF).hex +IMAGE=$(LLM_IMG) +CONSOLE=$(BUILD)/llm/$(LLM_RUN).soc.out \

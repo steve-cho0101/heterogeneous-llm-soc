@@ -149,7 +149,8 @@ pipeline. Rows past the end are zero steps (no read).
 Command MATVEC (opcode 1): `w, w_stride, rows, cols, x, rm, re, s_stride,
 vm, ve, y`. `w`, `w_stride`, `x`, `y` are multiples of 64; `cols` ≤ 1024;
 row scales per row (`s_stride` 1, 64-byte aligned) or one for all
-(`s_stride` 0). Bytes past `cols` in `w` and `x` are ignored, rows past
+(`s_stride` 0). `vm`, `ve` are the vector scale's addresses (word aligned):
+the NPU reads it, so a VPU quantize can supply it. Bytes past `cols` in `w` and `x` are ignored, rows past
 `rows` in y's last beat are not written. So the image pads weight rows to
 64 bytes, and the K cache pads each head's row to 64 bytes. Results are
 int32 Q16.16 (`matvec` in the reference): quantizing needs the whole
@@ -178,9 +179,9 @@ alignment), makes one or more passes over them, and writes the result
 | 9 | `argmax` | x, n, y | index of the first largest value |
 
 Vector outputs are 64-byte aligned. With both units, each VPU command
-waits (wait field) for every NPU command issued before it and the reverse;
-the CPU waits only to read a value: a quantize scale for the next matvec's
-command, and the token.
+waits (wait field) for every NPU command issued before it and the reverse.
+Matvecs read their vector scale where the quantize wrote it, so the CPU
+waits only for the token (argmax).
 
 ## Memory map
 
@@ -340,7 +341,8 @@ The core is used as is, from the submodule:
 6. VPU: operations, DMA, unit tests; element-wise steps offloaded (done:
    `rtl/vpu.sv`, `make llm-sim LLM_VPU=1`)
 7. Full system in simulation: small model bit-exact, then stories15M; cycles
-   per token for the three configurations
+   per token for the three configurations (done: `make results`,
+   `docs/results.md`)
 8. AWS F2: core clock in Vivado, shell wrapper (XSIM), host program, build
    on a non-F2 instance, run, tokens per second
 9. Results and write-up
