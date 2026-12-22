@@ -3,9 +3,13 @@
 // master: one narrow beat per access, on its lanes of the 64-byte bus.
 //
 // Reads use the core's id (its load-queue slot) as the AXI id, so answers may
-// come back out of order, as the LSQ allows. A read waits until every write
-// is acknowledged: the LSQ counts a store as done once it is accepted, and
-// AXI does not order a read behind an earlier write.
+// come back out of order, as the LSQ allows. Two ordering rules:
+//   - a read waits until every write is acknowledged: the LSQ counts a store
+//     as done once it is accepted, and AXI does not order a read behind an
+//     earlier write
+//   - an MMIO write (a command) waits until every earlier write is
+//     acknowledged, so the data a command uses is in memory before the unit
+//     sees the command
 
 module word_axi
   import core_pkg::*;
@@ -41,7 +45,7 @@ module word_axi
     axi_req.ar.id    = axi_id_t'(req.id);
     axi_req.ar.addr  = {req.addr[31:2], 2'b00};
     axi_req.ar.size  = 3'd2;
-    axi_req.aw.valid = is_wr && writes != $bits(writes)'(WRITES);
+    axi_req.aw.valid = is_wr && writes != $bits(writes)'(WRITES) && (!is_mmio(req.addr) || writes == 0);
     axi_req.aw.addr  = {req.addr[31:2], 2'b00};
     axi_req.aw.size  = 3'd2;
     axi_req.w.valid  = axi_req.aw.valid;

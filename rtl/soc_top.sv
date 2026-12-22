@@ -1,10 +1,12 @@
 // soc_top.sv
-// The core behind AXI (build step 1):
 //
-//   core --imem--> icache --line--> line_axi ----------+
-//   core --dmem--> dmem_router --> dcache --line--> line_axi --+--> axi_arbiter --> AXI port
-//                              \-> word_axi (uncached) -------+      (memory: tb/axi_mem.sv
-//                                                                    in simulation, DDR on F2)
+//   core --imem--> icache --> line_axi ------------------------------+
+//   core --dmem--> dmem_router --> dcache --> line_axi --------------+
+//                       \--> word_axi --> uc_demux --> mem ----------+--> axi_arbiter --> AXI port
+//                                            |   \--> error (0)      |     (memory: tb/axi_mem.sv
+//                                            \--> mmio               |      in simulation, DDR on F2)
+//                                                  |  units' registers
+//                                                  +--> copy_engine --+   (DMA: a master)
 //
 // The core and caches are used unchanged from core/. A store to TOHOST_ADDR
 // ends the program; the value stored is the exit code (0 = pass).
@@ -17,7 +19,8 @@ module soc_top
   parameter int IC_BYTES = ICACHE_BYTES,
   parameter int DC_BYTES = DCACHE_BYTES,
   parameter int MSHRS    = DCACHE_MSHRS,
-  parameter int WIDTH    = 2
+  parameter int WIDTH    = 2,
+  parameter int MMIO_LAT = 2              // cycles before an MMIO read takes its value
 )(
   input  logic          clk,
   input  logic          rst,
@@ -29,7 +32,12 @@ module soc_top
   output word_t         exit_code,
   output commit_trace_t [WIDTH-1:0] trace,
   output cache_stats_t  ic_stats,
-  output cache_stats_t  dc_stats
+  output cache_stats_t  dc_stats,
+
+  output logic          console_valid,  // MMIO system block outputs
+  output logic [7:0]    console_byte,
+  output logic          mark_valid,
+  output logic [31:0]   mark_value
 );
 
   // Core
@@ -103,8 +111,8 @@ module soc_top
     .stats       (dc_stats)
   );
 
-  // AXI masters: 0 I-cache, 1 D-cache, 2 uncached
-  localparam int M = 3;
+  // AXI masters: 0 I-cache, 1 D-cache, 2 uncached (shared range), 3 copy engine
+  localparam int M = 4;
   axi_req_t  axi_req  [M];
   axi_resp_t axi_resp [M];
 
@@ -128,6 +136,9 @@ module soc_top
     .axi_resp  (axi_resp[1])
   );
 
+  axi_req_t  uc_axi_req,  mmio_axi_req;
+  axi_resp_t uc_axi_resp, mmio_axi_resp;
+
   word_axi u_uc_axi (
     .clk        (clk),
     .rst        (rst),
@@ -135,9 +146,58 @@ module soc_top
     .req_ready  (uc_req_ready),
     .resp       (uc_resp),
     .resp_ready (uc_resp_ready),
-    .axi_req    (axi_req[2]),
-    .axi_resp   (axi_resp[2])
+    .axi_req    (uc_axi_req),
+    .axi_resp   (uc_axi_resp)
   );
+
+  uc_demux u_demux (
+    .clk       (clk),
+    .rst       (rst),
+    .m_req     (uc_axi_req),
+    .m_resp    (uc_axi_resp),
+    .mmio_req  (mmio_axi_req),
+    .mmio_resp (mmio_axi_resp),
+    .mem_req   (axi_req[2]),
+    .mem_resp  (axi_resp[2])
+  );
+
+  // MMIO and the units
+  reg_req_t    unit_req  [UNITS];
+  reg_resp_t   unit_resp [UNITS];
+  logic [31:0] done_all  [UNITS];
+
+  mmio #(.READ_LAT(MMIO_LAT)) u_mmio (
+    .clk           (clk),
+    .rst           (rst),
+    .axi_req       (mmio_axi_req),
+    .axi_resp      (mmio_axi_resp),
+    .unit_req      (unit_req),
+    .unit_resp     (unit_resp),
+    .console_valid (console_valid),
+    .console_byte  (console_byte),
+    .mark_valid    (mark_valid),
+    .mark_value    (mark_value)
+  );
+
+  copy_engine u_copy (
+    .clk        (clk),
+    .rst        (rst),
+    .reg_req    (unit_req[UNIT_COPY]),
+    .reg_resp   (unit_resp[UNIT_COPY]),
+    .done_all   (done_all),
+    .done_count (done_all[UNIT_COPY]),
+    .axi_req    (axi_req[3]),
+    .axi_resp   (axi_resp[3])
+  );
+
+  // Not built yet: the system block (window 0) has no counter; NPU and VPU
+  // take writes and read 0
+  for (genvar k = 0; k < UNITS; k++) begin : g_absent
+    if (k != UNIT_COPY) begin : g
+      assign unit_resp[k] = '{ready: 1'b1, rdata: '0};
+      assign done_all[k]  = '0;
+    end
+  end
 
   axi_arbiter #(.N(M)) u_arb (
     .clk    (clk),

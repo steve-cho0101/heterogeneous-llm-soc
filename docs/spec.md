@@ -182,8 +182,9 @@ needs it. Each command runs one operation over a vector in memory:
 |---|---|---|
 | `0x0000_0000` – `0x0000_FFFF` | Program, stack, CPU data (64 KiB) | cached |
 | `0x1000_0000` | Test exit (TOHOST, as in the core repo) | bypass |
-| `0x2000_0000` – `0x2000_FFFF` | MMIO: NPU, VPU, console | bypass |
+| `0x2000_0000` – `0x2000_FFFF` | MMIO: system block, NPU, VPU, copy engine | bypass |
 | `0x4000_0000` – `0x7FFF_FFFF` | Weights, tokenizer, KV cache, activation buffers shared with the NPU and VPU | bypass |
+| anything else | Decode error: reads 0, writes dropped | bypass |
 
 The core's reset PC is 0. The memory behind both cached and shared ranges is
 the same DDR; only the CPU's view differs.
@@ -192,6 +193,33 @@ The cached range is fixed by the core: both caches treat `addr < RAM_BYTES`
 (64 KiB, a `core_pkg` constant) as cacheable, and changing it would change
 the core. 64 KiB holds the code and stack; everything large is in the shared
 range.
+
+### MMIO
+
+One 4 KiB window per unit: `0x2000_0000 + 0x1000 * k`. 32-bit registers.
+
+| k | Unit | Registers |
+|---|---|---|
+| 0 | System | `0x00` CONSOLE (W, low byte), `0x04` MARK (W, testbench prints the cycle), `0x08` ID (R, `0x534F4331`), `0x10`/`0x14` CYCLE lo/hi (R) |
+| 1 | NPU | unit registers (below) |
+| 2 | VPU | unit registers |
+| 3 | Copy engine | unit registers; a DMA that copies memory to memory, to test the interface before the NPU |
+
+Unit registers (`rtl/cmd_queue.sv`, shared by every unit):
+
+| Offset | Name | |
+|---|---|---|
+| `0x0` | CMD | W: push one command word; waits while the 64-word FIFO is full |
+| `0x4` | DONE | R: commands finished, their writes acknowledged (wraps) |
+| `0x8` | ACCEPTED | R: commands started |
+| `0xC` | STATUS | R: sticky error bits (bit 0: bad command) |
+
+Command: word 0 header (`[7:0]` opcode, `[10:8]` unit to wait on, 0 = none,
+`[15:12]` words, 2–15), word 1 the wait count, then arguments. It starts
+when all its words are in and the named unit's DONE ≥ the wait count
+(modulo 2^32). Copy engine: opcode 1, `src, dst, bytes`, all multiples of
+64. A bad command sets STATUS and still counts as done, so nothing waits
+forever.
 
 ## Talking to the accelerators
 
@@ -217,6 +245,17 @@ designed to be safe without changing the core:
   run before the final count returns (legal under RVWMO). The wait routine
   (inline asm) returns `count - target`, always 0, and the caller adds it to
   the result pointer: the result load cannot issue until the count is back.
+  Measured (copy engine, slow MMIO reads): 60 of 64 results read without
+  the dependency were stale; none with it.
+- **Poll loads are chained the same way.** The core sends a committed store
+  only when no load is ready to issue (or its store queue is full). Once the
+  predictor learns a spin loop, poll loads keep coming and the doorbell
+  stores before the loop never leave: the copy test hung. Each poll's
+  address depends on the previous count (`soc_wait` in `sw/common/soc.h`),
+  so one poll is in flight at a time and stores drain meanwhile.
+- **Don't read back a register just written.** The core forwards a store's
+  data to a younger load of the same address without going to the bus, for
+  any address.
 - **No caches between the CPU and the accelerators.** Shared buffers are in
   the uncached range, so nothing needs flushing.
 - **Writes reach memory before the command does.** The CPU's uncached path
@@ -287,7 +326,9 @@ The core is used as is, from the submodule:
    small random model (done: `ref/`)
 3. CPU-only inference in C on the core (small model): the baseline (done:
    `sw/llm/`)
-4. MMIO, uncached router, ordering rules
+4. MMIO, uncached router, ordering rules (done: `rtl/mmio.sv`,
+   `rtl/uc_demux.sv`, `rtl/cmd_queue.sv`, `rtl/copy_engine.sv`,
+   `sw/soc_tests/`)
 5. NPU: split-K matvec, DMA, unit tests; matmuls offloaded (matmul mode
    last, if time)
 6. VPU: operations, DMA, unit tests; element-wise steps offloaded

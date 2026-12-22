@@ -27,6 +27,7 @@
 #
 # Memory: MEM_LATENCY=30 cycles per access, plus 0..JITTER random cycles
 # (SEED= picks them), plus WR_DELAY for writes. Core: PRED=0/1/2, ICACHE=/DCACHE= bytes, MSHRS=, WIDTH=1/2.
+# MMIO_LAT=: cycles an MMIO read takes before it samples its register.
 
 TEST        ?= smoke
 N           ?= 20
@@ -41,6 +42,7 @@ ICACHE      ?= 4096
 DCACHE      ?= 4096
 MSHRS       ?= 4
 WIDTH       ?= 2
+MMIO_LAT    ?= 2
 TRACE       ?= 1
 
 RISCV_PREFIX ?= riscv64-unknown-elf-
@@ -63,11 +65,12 @@ TB       := tb/axi_mem.sv tb/soc_tb.sv
 VERILATOR_FLAGS := -Wall -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM --timing -j 0
 
 TESTS  := $(sort $(basename $(notdir $(wildcard $(CORE)/sw/tests/*.S $(CORE)/sw/tests/*.c sw/tests/*.S sw/tests/*.c))))
+SOC_TESTS := $(sort $(basename $(notdir $(wildcard sw/soc_tests/*.c))))
 CFLAGS := -march=rv32im_zicsr -mabi=ilp32 -O2 -nostdlib -nostartfiles -ffreestanding \
           -mno-relax -T $(CORE)/sw/common/link.ld
 
 .PHONY: all lint sw sim iss check test random urandom models ref-test ref-float-check ref-compare \
-        llm-host llm-sim clean
+        soc-test llm-host llm-sim clean
 .SECONDARY:
 
 all: lint
@@ -82,7 +85,7 @@ lint:
 # rebuilds after any edit (make 3.81 on macOS compares whole seconds, so an
 # edit in the same second as a build would otherwise be missed)
 RTL_HASH := $(shell cat $(RTL) $(TB) | shasum | cut -c1-10)
-SIM_DIR  := $(BUILD)/sim/lat$(MEM_LATENCY)_j$(JITTER)_wd$(WR_DELAY)_p$(PRED)_c$(ICACHE)_$(DCACHE)_m$(MSHRS)_w$(WIDTH)_$(RTL_HASH)
+SIM_DIR  := $(BUILD)/sim/lat$(MEM_LATENCY)_j$(JITTER)_wd$(WR_DELAY)_p$(PRED)_c$(ICACHE)_$(DCACHE)_m$(MSHRS)_w$(WIDTH)_io$(MMIO_LAT)_$(RTL_HASH)
 SIM_BIN  := $(SIM_DIR)/Vsoc_tb
 
 # Rebuilt from an empty folder: Verilator's incremental rebuild of a --binary
@@ -92,7 +95,7 @@ $(SIM_BIN): $(RTL) $(TB)
 	@mkdir -p $(BUILD)/sim
 	$(VERILATOR) --binary $(VERILATOR_FLAGS) -Wno-BLKSEQ --trace-vcd --top-module soc_tb \
 	  -GMEM_LAT=$(MEM_LATENCY) -GJITTER=$(JITTER) -GWR_DELAY=$(WR_DELAY) -GPRED=$(PRED) -GIC_BYTES=$(ICACHE) \
-	  -GDC_BYTES=$(DCACHE) -GMSHRS=$(MSHRS) -GWIDTH=$(WIDTH) \
+	  -GDC_BYTES=$(DCACHE) -GMSHRS=$(MSHRS) -GWIDTH=$(WIDTH) -GMMIO_LAT=$(MMIO_LAT) \
 	  --Mdir $(SIM_DIR) -o Vsoc_tb $(RTL) $(TB)
 
 sim: $(SIM_BIN) $(BUILD)/sw/$(TEST).hex
@@ -119,6 +122,10 @@ $(BUILD)/sw/%.elf: sw/tests/%.S $(CORE)/sw/common/link.ld
 $(BUILD)/sw/%.elf: sw/tests/%.c $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(CORE)/sw/common/crt0.S $< -o $@
+
+$(BUILD)/sw/%.elf: sw/soc_tests/%.c sw/common/soc.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common $(CORE)/sw/common/crt0.S $< -o $@
 
 # Random programs from the seed in the name; urand_ moves the data area
 # (base register s0) to the uncached range
@@ -156,7 +163,7 @@ test:
 	done; exit $$fail
 
 RUN_FLAGS = --start $(START) --count $(N) -- MEM_LATENCY=$(MEM_LATENCY) JITTER=$(JITTER) WR_DELAY=$(WR_DELAY) \
-            PRED=$(PRED) ICACHE=$(ICACHE) DCACHE=$(DCACHE) MSHRS=$(MSHRS) WIDTH=$(WIDTH)
+            PRED=$(PRED) ICACHE=$(ICACHE) DCACHE=$(DCACHE) MSHRS=$(MSHRS) WIDTH=$(WIDTH) MMIO_LAT=$(MMIO_LAT)
 
 random:
 	$(PYTHON) scripts/run_random.py --prefix rand $(RUN_FLAGS)
@@ -189,6 +196,14 @@ ref-float-check: $(BUILD)/llama2c/run
 
 ref-compare:
 	$(PYTHON) -m ref.run --mode compare --steps 120 --prompt "Once upon a time"
+
+# Self-checking SoC tests (sw/soc_tests): pass = exit code 0
+soc-test: $(SIM_BIN) $(SOC_TESTS:%=$(BUILD)/sw/%.hex)
+	@fail=0; for t in $(SOC_TESTS); do \
+	  $(SIM_BIN) +HEX=$(BUILD)/sw/$$t.hex +MAX_CYCLES=$(MAX_CYCLES) +SEED=$(SEED) > $(BUILD)/sim/$$t.log 2>&1; \
+	  rc=$$?; grep -E "^(mmio|copy|order):" $(BUILD)/sim/$$t.log || true; \
+	  if [ $$rc -ne 0 ] || ! grep -q "^PASS" $(BUILD)/sim/$$t.log; then echo "FAIL: $$t"; tail -3 $(BUILD)/sim/$$t.log; fail=1; fi; \
+	done; exit $$fail
 
 # ---------------------------------------------------------------------------
 # The model program (sw/llm): CPU only for now

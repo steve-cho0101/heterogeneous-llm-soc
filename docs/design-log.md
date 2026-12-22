@@ -181,3 +181,59 @@ Decisions as they were made: problem, options, choice, result.
   0.94, 6.6 cycles per MAC (longer rows than the small model's). About
   200M cycles in 2 minutes of simulation. At 100 MHz that would be about
   1 token per second: the number the NPU and VPU are measured against.
+
+## Step 4: MMIO, uncached decode, ordering rules
+
+### A copy engine before the NPU
+
+- **Problem**: the command interface and ordering rules need a unit that
+  writes memory and counts completions, and the NPU is step 5.
+- **Choice**: a small DMA (`rtl/copy_engine.sv`, 1 command: copy) behind
+  the same front as the NPU and VPU will use (`rtl/cmd_queue.sv`: FIFO,
+  wait field, DONE/ACCEPTED/STATUS). It is an AXI master of its own.
+- **Result**: the rules are tested end to end now; step 5 only adds an
+  engine behind the queue.
+
+### Decode after the uncached bridge
+
+- **Choice**: `rtl/uc_demux.sv` splits the uncached AXI stream: MMIO block,
+  memory (shared range) or an error responder (reads 0, writes dropped).
+  The memory model never sees MMIO addresses; the testbench reads console
+  and marker from SoC ports instead of watching the bus.
+- **MMIO writes wait** in `word_axi` until every earlier write is
+  acknowledged (one extra condition on AW valid).
+
+### Rules that need a test that fails without them
+
+| Rule | Removed how | Result without | With |
+|---|---|---|---|
+| MMIO write waits for earlier writes | condition dropped in `word_axi` | `copy` and `order` fail (WR_DELAY 100) | pass |
+| DONE only after the engine's writes are acknowledged | DONE when sent | both fail, 64/64 stale | pass |
+| Result read depends on the count | plain read after the loop | 60/64 stale (TAGE, MMIO_LAT 60) | 0/64 |
+
+- `copy` writes its source high to low, so the last write is the first beat
+  read: written low to high, it passed even without the write rule.
+- Stale reads without the dependency depend on timing: 60/64 with TAGE and
+  60-cycle MMIO reads, 32/64 at memory latency 1 with WIDTH=1, 0 with the
+  default 2-cycle MMIO reads. The dependent read was never stale.
+
+### Found: a spin loop can starve its own doorbell
+
+- **Problem**: the copy test hung in its second round. The last two command
+  words never left the core: the LSQ sends a committed store only when no
+  load is ready to issue or the store queue is full
+  (`core/rtl/memory/lsq.sv`). Once TAGE predicts the poll loop taken, the
+  next iterations' loads are always ready.
+- **Options**: change the core (not allowed); stall loads in the router
+  (doesn't help: the LSQ picks the load before looking at ready); chain the
+  polls.
+- **Choice**: each poll's address depends on the previous count
+  (`soc_wait`): one poll in flight, and stores drain while it is out.
+- **Result**: copy, order and all configurations pass.
+
+### Found: store-to-load forwarding for any address
+
+- The LSQ forwards a store's data to a younger load of the same address
+  whatever the address: a register read right after a write to it returns
+  the written value without reaching the bus. Rule: software never reads
+  back a register it just wrote (the registers are write-only or read-only).

@@ -55,6 +55,54 @@ package soc_pkg;
     logic      last;
   } axi_r_t;
 
+  // ---------------------------------------------------------------------------
+  // Memory map (docs/spec.md); below RAM_BYTES is the cached RAM (core_pkg)
+  // ---------------------------------------------------------------------------
+  localparam logic [31:0] MMIO_BASE   = 32'h2000_0000;   // 64 KiB: system + one 4 KiB window per unit
+  localparam logic [31:0] MMIO_END    = 32'h2001_0000;
+  localparam logic [31:0] SHARED_BASE = 32'h4000_0000;   // DDR shared with the accelerators
+  localparam logic [31:0] SHARED_END  = 32'h8000_0000;
+
+  // Units: MMIO window MMIO_BASE + 0x1000 * index; index 0 is the system block
+  localparam int UNITS     = 4;
+  localparam int UNIT_NPU  = 1;
+  localparam int UNIT_VPU  = 2;
+  localparam int UNIT_COPY = 3;
+  localparam int UNIT_W    = 3;     // index bits in a command header
+
+  function automatic logic is_mmio(logic [31:0] a);
+    return a >= MMIO_BASE && a < MMIO_END;
+  endfunction
+
+  function automatic logic is_shared(logic [31:0] a);
+    return a >= SHARED_BASE && a < SHARED_END;
+  endfunction
+
+  // Register access from the MMIO block to a unit (32-bit registers)
+  typedef struct packed {
+    logic        valid;
+    logic        we;
+    logic [11:0] addr;     // byte offset in the unit's window
+    logic [31:0] wdata;
+  } reg_req_t;
+
+  typedef struct packed {
+    logic        ready;    // a write is taken this cycle (a read always is)
+    logic [31:0] rdata;    // for a read: combinational
+  } reg_resp_t;
+
+  // Unit registers
+  localparam logic [11:0] REG_CMD      = 12'h000;   // W: push a command word
+  localparam logic [11:0] REG_DONE     = 12'h004;   // R: commands completed (wraps)
+  localparam logic [11:0] REG_ACCEPTED = 12'h008;   // R: commands started
+  localparam logic [11:0] REG_STATUS   = 12'h00C;   // R: sticky error bits
+
+  // Command header (word 0); word 1 is the wait count; then the arguments
+  //   [7:0]   opcode
+  //   [10:8]  wait unit: start only when its DONE >= the wait count (0: no wait)
+  //   [15:12] words in the command, header included (2..15)
+  localparam int CMD_MAX_WORDS = 15;
+
   // Master -> slave, and slave -> master
   typedef struct packed {
     axi_ax_t aw;

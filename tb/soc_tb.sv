@@ -9,12 +9,11 @@
 //   +MAX_CYCLES=<n>     give up after n cycles (default 100000)
 //   +SEED=<n>           seed for the memory's random latency (JITTER > 0)
 //   +IMAGE=<file>       binary loaded at IMAGE_BASE (the model image, ref/export.py)
-//   +CONSOLE=<file>     bytes stored to CONSOLE_ADDR go here (default: stdout)
+//   +CONSOLE=<file>     console bytes (MMIO CONSOLE) go here (default: stdout)
 //   +WAVE               dump waves to wave.vcd
 //
-// Until the MMIO block exists (build step 4), the testbench watches the AXI
-// writes: a store to CONSOLE_ADDR prints its low byte, and a store to
-// MARK_ADDR prints "MARK <value> <cycle>" (timing of the program's phases).
+// A store to the MMIO MARK register prints "MARK <value> <cycle>" (timing of
+// the program's phases).
 
 module soc_tb
   import core_pkg::*;
@@ -27,7 +26,8 @@ module soc_tb
   parameter int IC_BYTES = ICACHE_BYTES,
   parameter int DC_BYTES = DCACHE_BYTES,
   parameter int MSHRS    = DCACHE_MSHRS,
-  parameter int WIDTH    = 2
+  parameter int WIDTH    = 2,
+  parameter int MMIO_LAT = 2
 );
 
   logic          clk;
@@ -38,6 +38,9 @@ module soc_tb
   cache_stats_t  ic_stats, dc_stats;
   axi_req_t      axi_req;
   axi_resp_t     axi_resp;
+  logic          console_valid, mark_valid;
+  logic [7:0]    console_byte;
+  logic [31:0]   mark_value;
 
   initial begin
     clk = 1'b0;
@@ -45,7 +48,7 @@ module soc_tb
   end
 
   soc_top #(.PRED(PRED), .IC_BYTES(IC_BYTES), .DC_BYTES(DC_BYTES), .MSHRS(MSHRS),
-            .WIDTH(WIDTH)) dut (
+            .WIDTH(WIDTH), .MMIO_LAT(MMIO_LAT)) dut (
     .clk        (clk),
     .rst        (rst),
     .m_axi_req  (axi_req),
@@ -54,7 +57,11 @@ module soc_tb
     .exit_code  (exit_code),
     .trace      (trace),
     .ic_stats   (ic_stats),
-    .dc_stats   (dc_stats)
+    .dc_stats   (dc_stats),
+    .console_valid (console_valid),
+    .console_byte  (console_byte),
+    .mark_valid    (mark_valid),
+    .mark_value    (mark_value)
   );
 
   axi_mem #(.LATENCY(MEM_LAT), .JITTER(JITTER), .WR_DELAY(WR_DELAY)) u_mem (
@@ -75,8 +82,6 @@ module soc_tb
   int     console_fd = 0;
 
   localparam logic [31:0] IMAGE_BASE   = 32'h4000_0000;
-  localparam logic [31:0] CONSOLE_ADDR = 32'h2000_0000;
-  localparam logic [31:0] MARK_ADDR    = 32'h2000_0004;
 
   task automatic load_image(string file);
     int fd, c, n;
@@ -128,16 +133,12 @@ module soc_tb
     rst <= 1'b0;
   end
 
-  // Console and marker: writes the memory accepts this cycle
   always @(posedge clk) begin
-    if (!rst && axi_req.aw.valid && axi_req.w.valid && axi_resp.aw_ready) begin
-      automatic logic [31:0] data = axi_req.w.data[32 * axi_req.aw.addr[5:2] +: 32];
-      if (axi_req.aw.addr == CONSOLE_ADDR) begin
-        if (console_fd != 0) $fwrite(console_fd, "%c", data[7:0]);
-        else                 $write("%c", data[7:0]);
-      end
-      if (axi_req.aw.addr == MARK_ADDR) $display("MARK %0d %0d", $signed(data), cycles);
+    if (!rst && console_valid) begin
+      if (console_fd != 0) $fwrite(console_fd, "%c", console_byte);
+      else                 $write("%c", console_byte);
     end
+    if (!rst && mark_valid) $display("MARK %0d %0d", $signed(mark_value), cycles);
   end
 
   always @(posedge clk) begin
