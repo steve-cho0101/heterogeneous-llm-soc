@@ -8,6 +8,17 @@ in int8 and fixed point. Simulated first, then run on an AWS F2 FPGA.
 
 Design: [docs/spec.md](docs/spec.md). Decisions: [docs/design-log.md](docs/design-log.md).
 
+![Block diagram of the SoC](docs/soc-diagram.svg)
+
+<details>
+<summary>NPU and VPU</summary>
+
+![Block diagram of the NPU](docs/npu-diagram.svg)
+
+![Block diagram of the VPU](docs/vpu-diagram.svg)
+
+</details>
+
 ## Getting the code
 
 ```

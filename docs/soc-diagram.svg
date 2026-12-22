@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 720" width="900" height="720" font-family="'Times New Roman', Times, Georgia, serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L10,5 L0,9 z" fill="#111"/>
+    </marker>
+    <marker id="arrow-thick" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
+      <path d="M0,1 L10,5 L0,9 z" fill="#111"/>
+    </marker>
+    <pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="4" height="4" fill="#fff"/>
+      <line x1="0" y1="0" x2="0" y2="4" stroke="#111" stroke-width="1.4"/>
+    </pattern>
+    <style>
+      .box    { fill: #fff; stroke: #111; stroke-width: 1.2; }
+      .mem    { fill: #f2f2f2; }
+      .title  { font-size: 16px; fill: #111; text-anchor: middle; }
+      .sub    { font-size: 12.5px; fill: #111; text-anchor: middle; font-style: italic; }
+      .note   { font-size: 12.5px; fill: #111; font-style: italic; }
+      .legend { font-size: 13px; fill: #111; font-style: italic; }
+      .unit   { font-size: 13px; fill: #111; text-anchor: middle; }
+      .tiny   { font-size: 10px; fill: #111; text-anchor: middle; }
+      .tinyl  { font-size: 10.5px; fill: #111; font-style: italic; }
+      .wire   { fill: none; stroke: #111; stroke-width: 1; marker-end: url(#arrow); }
+      .line   { fill: none; stroke: #111; stroke-width: 1; }
+      .both   { marker-start: url(#arrow); }
+      .cmd    { fill: none; stroke: #111; stroke-width: 2.4; marker-end: url(#arrow-thick); }
+      .cmdl   { fill: none; stroke: #111; stroke-width: 2.4; }
+      .count  { fill: none; stroke: #111; stroke-width: 1; stroke-dasharray: 6 3; marker-end: url(#arrow); }
+      .full   { fill: url(#hatch); stroke: #111; stroke-width: 0.8; }
+      .slot   { fill: #fff; stroke: #111; stroke-width: 0.8; }
+      .pe     { fill: #fff; stroke: #111; stroke-width: 0.9; }
+    </style>
+  </defs>
+
+  <rect width="900" height="720" fill="#ffffff"/>
+
+  <!-- ===================== Core and its memory path ===================== -->
+  <rect class="box" x="60" y="40" width="330" height="56"/>
+  <text class="title" x="225" y="65">Core</text>
+  <text class="sub" x="225" y="82">2-wide out of order, RV32IM (core/)</text>
+  <rect class="box" x="60" y="150" width="120" height="48"/>
+  <text class="title" x="120" y="179">I-cache</text>
+  <rect class="box" x="220" y="150" width="170" height="48"/>
+  <text class="title" x="305" y="171">D-side router</text>
+  <text class="sub" x="305" y="188">below 64 KiB: cached</text>
+  <rect class="box" x="170" y="250" width="110" height="48"/>
+  <text class="title" x="225" y="279">D-cache</text>
+  <rect class="box" x="310" y="250" width="160" height="56"/>
+  <text class="title" x="390" y="275">Uncached bridge</text>
+  <text class="sub" x="390" y="292">MMIO writes wait for acks</text>
+  <rect class="box" x="310" y="350" width="160" height="48"/>
+  <text class="title" x="390" y="379">Uncached decode</text>
+  <rect class="box" x="310" y="440" width="90" height="40"/>
+  <text class="unit" x="355" y="465" text-anchor="middle">error: reads 0</text>
+
+  <!-- ===================== MMIO and the units ===================== -->
+  <rect class="box" x="560" y="350" width="290" height="48"/>
+  <text class="title" x="705" y="379">MMIO registers</text>
+  <text class="note" x="705" y="340" text-anchor="middle">console, marker, cycle counter; a window per unit</text>
+  <rect class="box" x="510" y="450" width="100" height="92"/>
+  <text class="title" x="560" y="470">Copy engine</text>
+  <text class="sub" x="560" y="486" text-anchor="middle">DMA</text>
+  <g>
+    <rect class="full" x="518" y="496" width="14" height="16"/>
+    <rect class="full" x="534" y="496" width="14" height="16"/>
+    <rect class="full" x="550" y="496" width="14" height="16"/>
+    <rect class="slot" x="566" y="496" width="14" height="16"/>
+    <rect class="slot" x="582" y="496" width="14" height="16"/>
+  </g>
+  <text class="tiny" x="560" y="530" text-anchor="middle">DONE count</text>
+  <rect class="box" x="640" y="450" width="100" height="92"/>
+  <text class="title" x="690" y="470">NPU</text>
+  <text class="sub" x="690" y="486" text-anchor="middle">matvec, DMA</text>
+  <g>
+    <rect class="full" x="648" y="496" width="14" height="16"/>
+    <rect class="full" x="664" y="496" width="14" height="16"/>
+    <rect class="full" x="680" y="496" width="14" height="16"/>
+    <rect class="slot" x="696" y="496" width="14" height="16"/>
+    <rect class="slot" x="712" y="496" width="14" height="16"/>
+  </g>
+  <text class="tiny" x="690" y="530" text-anchor="middle">DONE count</text>
+  <rect class="box" x="770" y="450" width="100" height="92"/>
+  <text class="title" x="820" y="470">VPU</text>
+  <text class="sub" x="820" y="486" text-anchor="middle">vectors, DMA</text>
+  <g>
+    <rect class="full" x="778" y="496" width="14" height="16"/>
+    <rect class="full" x="794" y="496" width="14" height="16"/>
+    <rect class="full" x="810" y="496" width="14" height="16"/>
+    <rect class="slot" x="826" y="496" width="14" height="16"/>
+    <rect class="slot" x="842" y="496" width="14" height="16"/>
+  </g>
+  <text class="tiny" x="820" y="530" text-anchor="middle">DONE count</text>
+
+  <!-- ===================== Bus and memory ===================== -->
+  <rect x="46" y="596" width="820" height="24" fill="#fff" stroke="#111" stroke-width="2"/>
+  <rect x="40" y="590" width="820" height="24" fill="#fff" stroke="#111" stroke-width="2"/>
+  <text x="450" y="607" font-size="15" fill="#111" text-anchor="middle" font-variant="small-caps">AXI arbiter: 6 masters, 512-bit</text>
+  <rect class="box mem" x="340" y="650" width="220" height="44"/>
+  <text class="title" x="450" y="669">Memory</text>
+  <text class="tiny" x="450" y="686" text-anchor="middle">DDR; 0x4000_0000 up shared with the units</text>
+
+  <!-- ===================== Wires ===================== -->
+  <path class="wire both" d="M120,96 V148"/>
+  <path class="wire both" d="M305,96 V148"/>
+  <path class="wire both" d="M260,198 V248"/>
+  <path class="wire both" d="M360,198 V248"/>
+  <path class="wire both" d="M390,306 V348"/>
+  <path class="wire both" d="M355,398 V438"/>
+  <path class="wire both" d="M470,374 H558"/>
+  <path class="wire both" d="M440,398 V588"/>
+  <text class="note" x="434" y="520" text-anchor="end">shared range</text>
+  <path class="wire both" d="M120,198 V588"/>
+  <path class="wire both" d="M225,298 V588"/>
+  <path class="cmdl" d="M705,398 V420 M560,420 H820"/>
+  <path class="cmd" d="M560,420 V448"/>
+  <path class="cmd" d="M690,420 V448"/>
+  <path class="cmd" d="M820,420 V448"/>
+  <text class="note" x="712" y="414">commands</text>
+  <path class="wire both" d="M560,542 V588"/>
+  <path class="wire both" d="M690,542 V588"/>
+  <path class="wire both" d="M820,542 V588"/>
+  <path class="count both" d="M612,505 H638"/>
+  <path class="count both" d="M742,505 H768"/>
+  <path class="wire both" d="M450,620 V648"/>
+
+  <!-- ===================== Legend ===================== -->
+  <g transform="translate(60,708)">
+    <path class="wire" d="M0,0 H34"/>
+    <text class="legend" x="42" y="4">data flow (AXI)</text>
+    <path class="cmd" d="M170,0 H204"/>
+    <text class="legend" x="212" y="4">commands (stores to MMIO)</text>
+    <path class="count" d="M420,0 H454"/>
+    <text class="legend" x="462" y="4">wait on another unit's DONE</text>
+    <rect class="full" x="670" y="-8" width="12" height="16"/>
+    <text class="legend" x="690" y="4">queued command word</text>
+  </g>
+</svg>

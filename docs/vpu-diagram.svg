@@ -1,0 +1,194 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 610" width="900" height="610" font-family="'Times New Roman', Times, Georgia, serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L10,5 L0,9 z" fill="#111"/>
+    </marker>
+    <marker id="arrow-thick" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
+      <path d="M0,1 L10,5 L0,9 z" fill="#111"/>
+    </marker>
+    <pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="4" height="4" fill="#fff"/>
+      <line x1="0" y1="0" x2="0" y2="4" stroke="#111" stroke-width="1.4"/>
+    </pattern>
+    <style>
+      .box    { fill: #fff; stroke: #111; stroke-width: 1.2; }
+      .mem    { fill: #f2f2f2; }
+      .title  { font-size: 16px; fill: #111; text-anchor: middle; }
+      .sub    { font-size: 12.5px; fill: #111; text-anchor: middle; font-style: italic; }
+      .note   { font-size: 12.5px; fill: #111; font-style: italic; }
+      .legend { font-size: 13px; fill: #111; font-style: italic; }
+      .unit   { font-size: 13px; fill: #111; text-anchor: middle; }
+      .tiny   { font-size: 10px; fill: #111; text-anchor: middle; }
+      .tinyl  { font-size: 10.5px; fill: #111; font-style: italic; }
+      .wire   { fill: none; stroke: #111; stroke-width: 1; marker-end: url(#arrow); }
+      .line   { fill: none; stroke: #111; stroke-width: 1; }
+      .both   { marker-start: url(#arrow); }
+      .cmd    { fill: none; stroke: #111; stroke-width: 2.4; marker-end: url(#arrow-thick); }
+      .cmdl   { fill: none; stroke: #111; stroke-width: 2.4; }
+      .count  { fill: none; stroke: #111; stroke-width: 1; stroke-dasharray: 6 3; marker-end: url(#arrow); }
+      .full   { fill: url(#hatch); stroke: #111; stroke-width: 0.8; }
+      .slot   { fill: #fff; stroke: #111; stroke-width: 0.8; }
+      .pe     { fill: #fff; stroke: #111; stroke-width: 0.9; }
+    </style>
+  </defs>
+
+  <rect width="900" height="610" fill="#ffffff"/>
+
+  <!-- ===================== Front: commands and loads ===================== -->
+  <rect class="box" x="40" y="40" width="170" height="76"/>
+  <text class="title" x="125" y="62">Command queue</text>
+  <g>
+    <rect class="full" x="56" y="72" width="14" height="18"/>
+    <rect class="full" x="72" y="72" width="14" height="18"/>
+    <rect class="full" x="88" y="72" width="14" height="18"/>
+    <rect class="slot" x="104" y="72" width="14" height="18"/>
+    <rect class="slot" x="120" y="72" width="14" height="18"/>
+    <rect class="slot" x="136" y="72" width="14" height="18"/>
+    <rect class="slot" x="152" y="72" width="14" height="18"/>
+  </g>
+  <text class="tiny" x="125" y="106" text-anchor="middle">wait field, DONE</text>
+  <rect class="box" x="260" y="40" width="200" height="56"/>
+  <text class="title" x="360" y="65">Load DMA</text>
+  <text class="sub" x="360" y="82">realigns any address</text>
+  <rect class="box mem" x="740" y="40" width="120" height="56"/>
+  <text class="title" x="800" y="65">Memory</text>
+  <text class="sub" x="800" y="82">AXI, 64 B/beat</text>
+
+  <!-- ===================== Buffers ===================== -->
+  <rect class="box" x="140" y="150" width="170" height="70"/>
+  <text class="title" x="225" y="172">Buffer A</text>
+  <g>
+    <rect class="full" x="156" y="184" width="16" height="18"/>
+    <rect class="full" x="174" y="184" width="16" height="18"/>
+    <rect class="full" x="192" y="184" width="16" height="18"/>
+    <rect class="full" x="210" y="184" width="16" height="18"/>
+    <rect class="full" x="228" y="184" width="16" height="18"/>
+    <rect class="slot" x="246" y="184" width="16" height="18"/>
+    <rect class="slot" x="264" y="184" width="16" height="18"/>
+  </g>
+  <text class="note" x="219" y="252" text-anchor="end">x, a, q</text>
+  <rect class="box" x="340" y="150" width="170" height="70"/>
+  <text class="title" x="425" y="172">Buffer B</text>
+  <g>
+    <rect class="full" x="356" y="184" width="16" height="18"/>
+    <rect class="full" x="374" y="184" width="16" height="18"/>
+    <rect class="full" x="392" y="184" width="16" height="18"/>
+    <rect class="full" x="410" y="184" width="16" height="18"/>
+    <rect class="slot" x="428" y="184" width="16" height="18"/>
+    <rect class="slot" x="446" y="184" width="16" height="18"/>
+    <rect class="slot" x="464" y="184" width="16" height="18"/>
+  </g>
+  <text class="note" x="419" y="252" text-anchor="end">w, b, m, cos</text>
+  <rect class="box" x="540" y="150" width="170" height="70"/>
+  <text class="title" x="625" y="172">Buffer C</text>
+  <g>
+    <rect class="full" x="556" y="184" width="16" height="18"/>
+    <rect class="full" x="574" y="184" width="16" height="18"/>
+    <rect class="full" x="592" y="184" width="16" height="18"/>
+    <rect class="slot" x="610" y="184" width="16" height="18"/>
+    <rect class="slot" x="628" y="184" width="16" height="18"/>
+    <rect class="slot" x="646" y="184" width="16" height="18"/>
+    <rect class="slot" x="664" y="184" width="16" height="18"/>
+  </g>
+  <text class="note" x="619" y="252" text-anchor="end">e, sin, LUT</text>
+  <text class="note" x="745" y="175">4 KiB each</text>
+
+  <!-- ===================== Lanes and scalar unit ===================== -->
+  <rect class="box" x="140" y="280" width="570" height="110"/>
+  <text class="title" x="425" y="302">16 lanes, one beat per cycle</text>
+  <rect class="pe" x="156" y="316" width="28" height="40"/>
+  <text class="tiny" x="170" y="340" text-anchor="middle">0</text>
+  <rect class="pe" x="190" y="316" width="28" height="40"/>
+  <text class="tiny" x="204" y="340" text-anchor="middle">1</text>
+  <rect class="pe" x="224" y="316" width="28" height="40"/>
+  <text class="tiny" x="238" y="340" text-anchor="middle">2</text>
+  <rect class="pe" x="258" y="316" width="28" height="40"/>
+  <text class="tiny" x="272" y="340" text-anchor="middle">3</text>
+  <rect class="pe" x="292" y="316" width="28" height="40"/>
+  <text class="tiny" x="306" y="340" text-anchor="middle">4</text>
+  <rect class="pe" x="326" y="316" width="28" height="40"/>
+  <text class="tiny" x="340" y="340" text-anchor="middle">5</text>
+  <rect class="pe" x="360" y="316" width="28" height="40"/>
+  <text class="tiny" x="374" y="340" text-anchor="middle">6</text>
+  <rect class="pe" x="394" y="316" width="28" height="40"/>
+  <text class="tiny" x="408" y="340" text-anchor="middle">7</text>
+  <rect class="pe" x="428" y="316" width="28" height="40"/>
+  <text class="tiny" x="442" y="340" text-anchor="middle">8</text>
+  <rect class="pe" x="462" y="316" width="28" height="40"/>
+  <text class="tiny" x="476" y="340" text-anchor="middle">9</text>
+  <rect class="pe" x="496" y="316" width="28" height="40"/>
+  <text class="tiny" x="510" y="340" text-anchor="middle">10</text>
+  <rect class="pe" x="530" y="316" width="28" height="40"/>
+  <text class="tiny" x="544" y="340" text-anchor="middle">11</text>
+  <rect class="pe" x="564" y="316" width="28" height="40"/>
+  <text class="tiny" x="578" y="340" text-anchor="middle">12</text>
+  <rect class="pe" x="598" y="316" width="28" height="40"/>
+  <text class="tiny" x="612" y="340" text-anchor="middle">13</text>
+  <rect class="pe" x="632" y="316" width="28" height="40"/>
+  <text class="tiny" x="646" y="340" text-anchor="middle">14</text>
+  <rect class="pe" x="666" y="316" width="28" height="40"/>
+  <text class="tiny" x="680" y="340" text-anchor="middle">15</text>
+  <text class="sub" x="425" y="378" text-anchor="middle">int32 multiply, round, shift, saturate; LUT interpolation</text>
+  <rect class="box" x="740" y="280" width="130" height="110"/>
+  <text class="title" x="805" y="306">Scalar unit</text>
+  <text class="unit" x="805" y="330" text-anchor="middle">max, sum</text>
+  <text class="unit" x="805" y="350" text-anchor="middle">64-bit divide</text>
+  <text class="unit" x="805" y="370" text-anchor="middle">square root</text>
+
+  <!-- ===================== Output ===================== -->
+  <rect class="box" x="140" y="450" width="250" height="70"/>
+  <text class="title" x="265" y="472">Output buffer</text>
+  <g>
+    <rect class="full" x="160" y="484" width="16" height="18"/>
+    <rect class="full" x="178" y="484" width="16" height="18"/>
+    <rect class="full" x="196" y="484" width="16" height="18"/>
+    <rect class="full" x="214" y="484" width="16" height="18"/>
+    <rect class="full" x="232" y="484" width="16" height="18"/>
+    <rect class="full" x="250" y="484" width="16" height="18"/>
+    <rect class="slot" x="268" y="484" width="16" height="18"/>
+    <rect class="slot" x="286" y="484" width="16" height="18"/>
+    <rect class="slot" x="304" y="484" width="16" height="18"/>
+    <rect class="slot" x="322" y="484" width="16" height="18"/>
+  </g>
+  <rect class="box" x="430" y="450" width="280" height="70"/>
+  <text class="title" x="570" y="482">Store</text>
+  <text class="sub" x="570" y="499">beats, strided bytes or one word</text>
+
+  <!-- ===================== Wires ===================== -->
+  <path class="cmd" d="M210,78 H258"/>
+  <path class="wire" d="M460,62 H738"/>
+  <text class="note" x="600" y="56" text-anchor="middle">reads</text>
+  <path class="wire" d="M800,96 V124 H225 V148"/>
+  <path class="wire" d="M425,124 V148"/>
+  <circle cx="425" cy="124" r="2.2" fill="#111"/>
+  <circle cx="625" cy="124" r="2.2" fill="#111"/>
+  <path class="wire" d="M625,124 V148"/>
+  <text class="note" x="806" y="116">data</text>
+  <path class="wire" d="M225,220 V278"/>
+  <path class="wire" d="M425,220 V278"/>
+  <path class="wire" d="M625,220 V278"/>
+  <path class="wire both" d="M710,335 H738"/>
+  <path class="wire" d="M265,390 V448"/>
+  <path class="wire" d="M390,485 H428"/>
+  <path class="count" d="M140,485 H112 V335 H138"/>
+  <text class="note" x="106" y="415" text-anchor="end">next</text>
+  <text class="note" x="106" y="430" text-anchor="end">pass</text>
+  <path class="wire" d="M710,485 H880 V68 H862"/>
+  <text class="note" x="874" y="250" text-anchor="end">writes</text>
+
+  <!-- ===================== Ops ===================== -->
+  <text class="sub" x="450" y="552" text-anchor="middle">dequant, rmsnorm, quantize, rope, softmax, mul_scales, silu_mul, add, argmax</text>
+  <text class="sub" x="450" y="570" text-anchor="middle">load operands, one or more passes (max, sum, normalize), store</text>
+
+  <!-- ===================== Legend ===================== -->
+  <g transform="translate(60,594)">
+    <path class="wire" d="M0,0 H34"/>
+    <text class="legend" x="42" y="4">data flow</text>
+    <path class="cmd" d="M130,0 H164"/>
+    <text class="legend" x="172" y="4">command</text>
+    <path class="count" d="M260,0 H294"/>
+    <text class="legend" x="302" y="4">pass over the buffers again</text>
+    <rect class="full" x="510" y="-8" width="12" height="16"/>
+    <text class="legend" x="530" y="4">held data</text>
+  </g>
+</svg>

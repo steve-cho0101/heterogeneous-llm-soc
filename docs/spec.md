@@ -18,26 +18,7 @@ campaign (F2 time is paid by the hour).
 
 ## System
 
-```
-               +-----------------------------+
-               |  2-wide OoO core (core/)    |
-               |  I-cache        D-cache     |
-               +----+---------------+--------+
-                    |               |  uncached range bypasses the D-cache
-                    v               v
-   +----------------------------------------------------------+
-   |               AXI interconnect                           |
-   +---+-------------+---------------+---------------+--------+
-       |             |               |               |
-       v             v               v               v
-   +--------+   +----------+    +---------+    +----------+
-   | Memory |   | MMIO regs|    |   NPU   |    |   VPU    |
-   | (DDR)  |   |          |    |  + DMA  |    |  + DMA   |
-   +--------+   +----------+    +---------+    +----------+
-                                 NPU and VPU DMAs are also masters
-                                 on the interconnect, reading and
-                                 writing memory directly
-```
+![Block diagram of the SoC](soc-diagram.svg)
 
 On the FPGA the host (the F2 instance's CPU) loads the program, weights and
 prompt into memory over PCIe, releases the core from reset, and reads the
@@ -135,6 +116,8 @@ results say so.
 
 ## NPU
 
+![Block diagram of the NPU](npu-diagram.svg)
+
 A 16 x 16 systolic array of int8 multipliers with int32 accumulators
 (output-stationary), with a DMA that streams operands from memory.
 
@@ -173,6 +156,8 @@ int32 Q16.16 (`matvec` in the reference): quantizing needs the whole
 vector's maximum, so it is a VPU step.
 
 ## VPU
+
+![Block diagram of the VPU](vpu-diagram.svg)
 
 16 lanes of int32 fixed-point arithmetic, with its own DMA, plus a scalar
 unit (integer square root and division) for the one value per vector that

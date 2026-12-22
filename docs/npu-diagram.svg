@@ -1,0 +1,458 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 720" width="920" height="720" font-family="'Times New Roman', Times, Georgia, serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,1 L10,5 L0,9 z" fill="#111"/>
+    </marker>
+    <marker id="arrow-thick" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
+      <path d="M0,1 L10,5 L0,9 z" fill="#111"/>
+    </marker>
+    <pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="4" height="4" fill="#fff"/>
+      <line x1="0" y1="0" x2="0" y2="4" stroke="#111" stroke-width="1.4"/>
+    </pattern>
+    <style>
+      .box    { fill: #fff; stroke: #111; stroke-width: 1.2; }
+      .mem    { fill: #f2f2f2; }
+      .title  { font-size: 16px; fill: #111; text-anchor: middle; }
+      .sub    { font-size: 12.5px; fill: #111; text-anchor: middle; font-style: italic; }
+      .note   { font-size: 12.5px; fill: #111; font-style: italic; }
+      .legend { font-size: 13px; fill: #111; font-style: italic; }
+      .unit   { font-size: 13px; fill: #111; text-anchor: middle; }
+      .tiny   { font-size: 10px; fill: #111; text-anchor: middle; }
+      .tinyl  { font-size: 10.5px; fill: #111; font-style: italic; }
+      .wire   { fill: none; stroke: #111; stroke-width: 1; marker-end: url(#arrow); }
+      .line   { fill: none; stroke: #111; stroke-width: 1; }
+      .both   { marker-start: url(#arrow); }
+      .cmd    { fill: none; stroke: #111; stroke-width: 2.4; marker-end: url(#arrow-thick); }
+      .cmdl   { fill: none; stroke: #111; stroke-width: 2.4; }
+      .count  { fill: none; stroke: #111; stroke-width: 1; stroke-dasharray: 6 3; marker-end: url(#arrow); }
+      .full   { fill: url(#hatch); stroke: #111; stroke-width: 0.8; }
+      .slot   { fill: #fff; stroke: #111; stroke-width: 0.8; }
+      .pe     { fill: #fff; stroke: #111; stroke-width: 0.9; }
+    </style>
+  </defs>
+
+  <rect width="920" height="720" fill="#ffffff"/>
+
+  <!-- ===================== Front: commands and reads ===================== -->
+  <rect class="box" x="40" y="40" width="170" height="76"/>
+  <text class="title" x="125" y="62">Command queue</text>
+  <g>
+    <rect class="full" x="56" y="72" width="14" height="18"/>
+    <rect class="full" x="72" y="72" width="14" height="18"/>
+    <rect class="full" x="88" y="72" width="14" height="18"/>
+    <rect class="full" x="104" y="72" width="14" height="18"/>
+    <rect class="slot" x="120" y="72" width="14" height="18"/>
+    <rect class="slot" x="136" y="72" width="14" height="18"/>
+    <rect class="slot" x="152" y="72" width="14" height="18"/>
+  </g>
+  <text class="tiny" x="125" y="106" text-anchor="middle">wait field, DONE</text>
+  <rect class="box" x="260" y="40" width="200" height="56"/>
+  <text class="title" x="360" y="65">Read DMA</text>
+  <text class="sub" x="360" y="82">walks x, scales, weights</text>
+  <rect class="box mem" x="760" y="40" width="120" height="56"/>
+  <text class="title" x="820" y="65">Memory</text>
+  <text class="sub" x="820" y="82">AXI, 64 B/beat</text>
+  <rect class="box" x="470" y="140" width="270" height="60"/>
+  <text class="title" x="605" y="160">Read buffer (in order)</text>
+  <g>
+    <rect class="full" x="490" y="170" width="16" height="18"/>
+    <rect class="full" x="508" y="170" width="16" height="18"/>
+    <rect class="full" x="526" y="170" width="16" height="18"/>
+    <rect class="full" x="544" y="170" width="16" height="18"/>
+    <rect class="full" x="562" y="170" width="16" height="18"/>
+    <rect class="full" x="580" y="170" width="16" height="18"/>
+    <rect class="full" x="598" y="170" width="16" height="18"/>
+    <rect class="full" x="616" y="170" width="16" height="18"/>
+    <rect class="slot" x="634" y="170" width="16" height="18"/>
+    <rect class="slot" x="652" y="170" width="16" height="18"/>
+    <rect class="slot" x="670" y="170" width="16" height="18"/>
+    <rect class="slot" x="688" y="170" width="16" height="18"/>
+  </g>
+
+  <!-- ===================== Input, weights, array ===================== -->
+  <rect class="box" x="40" y="290" width="140" height="70"/>
+  <text class="title" x="110" y="322">Input x</text>
+  <text class="sub" x="110" y="339">int8, up to 1 KiB</text>
+  <text class="note" x="222" y="253" text-anchor="end">w<tspan font-size='8' dy='2'>j</tspan><tspan dy='-2'>: 64 B of</tspan></text>
+  <text class="note" x="222" y="268" text-anchor="end">row 16g + j, loaded</text>
+  <text class="note" x="222" y="283" text-anchor="end">one column at a time</text>
+  <text class="sub" x="243" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>0</tspan></text>
+  <path class="wire" d="M243.0,283 V299"/>
+  <text class="sub" x="277" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>1</tspan></text>
+  <path class="wire" d="M277.0,283 V299"/>
+  <text class="sub" x="311" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>2</tspan></text>
+  <path class="wire" d="M311.0,283 V299"/>
+  <text class="sub" x="345" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>3</tspan></text>
+  <path class="wire" d="M345.0,283 V299"/>
+  <text class="sub" x="379" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>4</tspan></text>
+  <path class="wire" d="M379.0,283 V299"/>
+  <text class="sub" x="413" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>5</tspan></text>
+  <path class="wire" d="M413.0,283 V299"/>
+  <text class="sub" x="447" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>6</tspan></text>
+  <path class="wire" d="M447.0,283 V299"/>
+  <text class="sub" x="481" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>7</tspan></text>
+  <path class="wire" d="M481.0,283 V299"/>
+  <text class="sub" x="515" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>8</tspan></text>
+  <path class="wire" d="M515.0,283 V299"/>
+  <text class="sub" x="549" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>9</tspan></text>
+  <path class="wire" d="M549.0,283 V299"/>
+  <text class="sub" x="583" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>10</tspan></text>
+  <path class="wire" d="M583.0,283 V299"/>
+  <text class="sub" x="617" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>11</tspan></text>
+  <path class="wire" d="M617.0,283 V299"/>
+  <text class="sub" x="651" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>12</tspan></text>
+  <path class="wire" d="M651.0,283 V299"/>
+  <text class="sub" x="685" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>13</tspan></text>
+  <path class="wire" d="M685.0,283 V299"/>
+  <text class="sub" x="719" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>14</tspan></text>
+  <path class="wire" d="M719.0,283 V299"/>
+  <text class="sub" x="753" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>15</tspan></text>
+  <path class="wire" d="M753.0,283 V299"/>
+  <rect class="pe" x="230" y="300" width="26" height="26"/>
+  <path class="line" d="M243.0,326 V334"/>
+  <path class="line" d="M256,313.0 H263"/>
+  <rect class="pe" x="264" y="300" width="26" height="26"/>
+  <path class="line" d="M277.0,326 V334"/>
+  <path class="line" d="M290,313.0 H297"/>
+  <rect class="pe" x="298" y="300" width="26" height="26"/>
+  <path class="line" d="M311.0,326 V334"/>
+  <path class="line" d="M324,313.0 H331"/>
+  <rect class="pe" x="332" y="300" width="26" height="26"/>
+  <path class="line" d="M345.0,326 V334"/>
+  <path class="line" d="M358,313.0 H365"/>
+  <rect class="pe" x="366" y="300" width="26" height="26"/>
+  <path class="line" d="M379.0,326 V334"/>
+  <path class="line" d="M392,313.0 H399"/>
+  <rect class="pe" x="400" y="300" width="26" height="26"/>
+  <path class="line" d="M413.0,326 V334"/>
+  <path class="line" d="M426,313.0 H433"/>
+  <rect class="pe" x="434" y="300" width="26" height="26"/>
+  <path class="line" d="M447.0,326 V334"/>
+  <path class="line" d="M460,313.0 H467"/>
+  <rect class="pe" x="468" y="300" width="26" height="26"/>
+  <path class="line" d="M481.0,326 V334"/>
+  <path class="line" d="M494,313.0 H501"/>
+  <rect class="pe" x="502" y="300" width="26" height="26"/>
+  <path class="line" d="M515.0,326 V334"/>
+  <path class="line" d="M528,313.0 H535"/>
+  <rect class="pe" x="536" y="300" width="26" height="26"/>
+  <path class="line" d="M549.0,326 V334"/>
+  <path class="line" d="M562,313.0 H569"/>
+  <rect class="pe" x="570" y="300" width="26" height="26"/>
+  <path class="line" d="M583.0,326 V334"/>
+  <path class="line" d="M596,313.0 H603"/>
+  <rect class="pe" x="604" y="300" width="26" height="26"/>
+  <path class="line" d="M617.0,326 V334"/>
+  <path class="line" d="M630,313.0 H637"/>
+  <rect class="pe" x="638" y="300" width="26" height="26"/>
+  <path class="line" d="M651.0,326 V334"/>
+  <path class="line" d="M664,313.0 H671"/>
+  <rect class="pe" x="672" y="300" width="26" height="26"/>
+  <path class="line" d="M685.0,326 V334"/>
+  <path class="line" d="M698,313.0 H705"/>
+  <rect class="pe" x="706" y="300" width="26" height="26"/>
+  <path class="line" d="M719.0,326 V334"/>
+  <path class="line" d="M732,313.0 H739"/>
+  <rect class="pe" x="740" y="300" width="26" height="26"/>
+  <path class="line" d="M753.0,326 V334"/>
+  <rect class="pe" x="230" y="334" width="26" height="26"/>
+  <path class="line" d="M243.0,360 V368"/>
+  <path class="line" d="M256,347.0 H263"/>
+  <rect class="pe" x="264" y="334" width="26" height="26"/>
+  <path class="line" d="M277.0,360 V368"/>
+  <path class="line" d="M290,347.0 H297"/>
+  <rect class="pe" x="298" y="334" width="26" height="26"/>
+  <path class="line" d="M311.0,360 V368"/>
+  <path class="line" d="M324,347.0 H331"/>
+  <rect class="pe" x="332" y="334" width="26" height="26"/>
+  <path class="line" d="M345.0,360 V368"/>
+  <path class="line" d="M358,347.0 H365"/>
+  <rect class="pe" x="366" y="334" width="26" height="26"/>
+  <path class="line" d="M379.0,360 V368"/>
+  <path class="line" d="M392,347.0 H399"/>
+  <rect class="pe" x="400" y="334" width="26" height="26"/>
+  <path class="line" d="M413.0,360 V368"/>
+  <path class="line" d="M426,347.0 H433"/>
+  <rect class="pe" x="434" y="334" width="26" height="26"/>
+  <path class="line" d="M447.0,360 V368"/>
+  <path class="line" d="M460,347.0 H467"/>
+  <rect class="pe" x="468" y="334" width="26" height="26"/>
+  <path class="line" d="M481.0,360 V368"/>
+  <path class="line" d="M494,347.0 H501"/>
+  <rect class="pe" x="502" y="334" width="26" height="26"/>
+  <path class="line" d="M515.0,360 V368"/>
+  <path class="line" d="M528,347.0 H535"/>
+  <rect class="pe" x="536" y="334" width="26" height="26"/>
+  <path class="line" d="M549.0,360 V368"/>
+  <path class="line" d="M562,347.0 H569"/>
+  <rect class="pe" x="570" y="334" width="26" height="26"/>
+  <path class="line" d="M583.0,360 V368"/>
+  <path class="line" d="M596,347.0 H603"/>
+  <rect class="pe" x="604" y="334" width="26" height="26"/>
+  <path class="line" d="M617.0,360 V368"/>
+  <path class="line" d="M630,347.0 H637"/>
+  <rect class="pe" x="638" y="334" width="26" height="26"/>
+  <path class="line" d="M651.0,360 V368"/>
+  <path class="line" d="M664,347.0 H671"/>
+  <rect class="pe" x="672" y="334" width="26" height="26"/>
+  <path class="line" d="M685.0,360 V368"/>
+  <path class="line" d="M698,347.0 H705"/>
+  <rect class="pe" x="706" y="334" width="26" height="26"/>
+  <path class="line" d="M719.0,360 V368"/>
+  <path class="line" d="M732,347.0 H739"/>
+  <rect class="pe" x="740" y="334" width="26" height="26"/>
+  <path class="line" d="M753.0,360 V368"/>
+  <rect class="pe" x="230" y="368" width="26" height="26"/>
+  <path class="line" d="M243.0,394 V402"/>
+  <path class="line" d="M256,381.0 H263"/>
+  <rect class="pe" x="264" y="368" width="26" height="26"/>
+  <path class="line" d="M277.0,394 V402"/>
+  <path class="line" d="M290,381.0 H297"/>
+  <rect class="pe" x="298" y="368" width="26" height="26"/>
+  <path class="line" d="M311.0,394 V402"/>
+  <path class="line" d="M324,381.0 H331"/>
+  <rect class="pe" x="332" y="368" width="26" height="26"/>
+  <path class="line" d="M345.0,394 V402"/>
+  <path class="line" d="M358,381.0 H365"/>
+  <rect class="pe" x="366" y="368" width="26" height="26"/>
+  <path class="line" d="M379.0,394 V402"/>
+  <path class="line" d="M392,381.0 H399"/>
+  <rect class="pe" x="400" y="368" width="26" height="26"/>
+  <path class="line" d="M413.0,394 V402"/>
+  <path class="line" d="M426,381.0 H433"/>
+  <rect class="pe" x="434" y="368" width="26" height="26"/>
+  <path class="line" d="M447.0,394 V402"/>
+  <path class="line" d="M460,381.0 H467"/>
+  <rect class="pe" x="468" y="368" width="26" height="26"/>
+  <path class="line" d="M481.0,394 V402"/>
+  <path class="line" d="M494,381.0 H501"/>
+  <rect class="pe" x="502" y="368" width="26" height="26"/>
+  <path class="line" d="M515.0,394 V402"/>
+  <path class="line" d="M528,381.0 H535"/>
+  <rect class="pe" x="536" y="368" width="26" height="26"/>
+  <path class="line" d="M549.0,394 V402"/>
+  <path class="line" d="M562,381.0 H569"/>
+  <rect class="pe" x="570" y="368" width="26" height="26"/>
+  <path class="line" d="M583.0,394 V402"/>
+  <path class="line" d="M596,381.0 H603"/>
+  <rect class="pe" x="604" y="368" width="26" height="26"/>
+  <path class="line" d="M617.0,394 V402"/>
+  <path class="line" d="M630,381.0 H637"/>
+  <rect class="pe" x="638" y="368" width="26" height="26"/>
+  <path class="line" d="M651.0,394 V402"/>
+  <path class="line" d="M664,381.0 H671"/>
+  <rect class="pe" x="672" y="368" width="26" height="26"/>
+  <path class="line" d="M685.0,394 V402"/>
+  <path class="line" d="M698,381.0 H705"/>
+  <rect class="pe" x="706" y="368" width="26" height="26"/>
+  <path class="line" d="M719.0,394 V402"/>
+  <path class="line" d="M732,381.0 H739"/>
+  <rect class="pe" x="740" y="368" width="26" height="26"/>
+  <path class="line" d="M753.0,394 V402"/>
+  <rect class="pe" x="230" y="402" width="26" height="26"/>
+  <path class="line" d="M256,415.0 H263"/>
+  <rect class="pe" x="264" y="402" width="26" height="26"/>
+  <path class="line" d="M290,415.0 H297"/>
+  <rect class="pe" x="298" y="402" width="26" height="26"/>
+  <path class="line" d="M324,415.0 H331"/>
+  <rect class="pe" x="332" y="402" width="26" height="26"/>
+  <path class="line" d="M358,415.0 H365"/>
+  <rect class="pe" x="366" y="402" width="26" height="26"/>
+  <path class="line" d="M392,415.0 H399"/>
+  <rect class="pe" x="400" y="402" width="26" height="26"/>
+  <path class="line" d="M426,415.0 H433"/>
+  <rect class="pe" x="434" y="402" width="26" height="26"/>
+  <path class="line" d="M460,415.0 H467"/>
+  <rect class="pe" x="468" y="402" width="26" height="26"/>
+  <path class="line" d="M494,415.0 H501"/>
+  <rect class="pe" x="502" y="402" width="26" height="26"/>
+  <path class="line" d="M528,415.0 H535"/>
+  <rect class="pe" x="536" y="402" width="26" height="26"/>
+  <path class="line" d="M562,415.0 H569"/>
+  <rect class="pe" x="570" y="402" width="26" height="26"/>
+  <path class="line" d="M596,415.0 H603"/>
+  <rect class="pe" x="604" y="402" width="26" height="26"/>
+  <path class="line" d="M630,415.0 H637"/>
+  <rect class="pe" x="638" y="402" width="26" height="26"/>
+  <path class="line" d="M664,415.0 H671"/>
+  <rect class="pe" x="672" y="402" width="26" height="26"/>
+  <path class="line" d="M698,415.0 H705"/>
+  <rect class="pe" x="706" y="402" width="26" height="26"/>
+  <path class="line" d="M732,415.0 H739"/>
+  <rect class="pe" x="740" y="402" width="26" height="26"/>
+  <text class="note" x="40" y="392">4 x 16 PEs, output</text>
+  <text class="note" x="40" y="407">stationary: int8 x int8</text>
+  <text class="note" x="40" y="422">into int32;</text>
+  <text class="note" x="40" y="437">x moves one column</text>
+  <text class="note" x="40" y="452">per step</text>
+  <text class="tinyl" x="774" y="317">x bytes 0-15</text>
+  <text class="tinyl" x="774" y="351">x bytes 16-31</text>
+  <text class="tinyl" x="774" y="385">x bytes 32-47</text>
+  <text class="tinyl" x="774" y="419">x bytes 48-63</text>
+  <path class="line" d="M180,325 H200 M200,313.0 V415.0"/>
+  <circle cx="200" cy="325" r="2.2" fill="#111"/>
+  <path class="wire" d="M200,313.0 H229"/>
+  <path class="wire" d="M200,347.0 H229"/>
+  <circle cx="200" cy="347.0" r="2.2" fill="#111"/>
+  <path class="wire" d="M200,381.0 H229"/>
+  <circle cx="200" cy="381.0" r="2.2" fill="#111"/>
+  <path class="wire" d="M200,415.0 H229"/>
+
+  <!-- ===================== Column sums, rescale, write ===================== -->
+  <path class="line" d="M243.0,428 V455"/>
+  <circle cx="243.0" cy="465" r="9" fill="#fff" stroke="#111" stroke-width="0.9"/>
+  <text class="unit" x="243" y="469" text-anchor="middle">+</text>
+  <path class="line" d="M243.0,474 V490"/>
+  <path class="line" d="M277.0,428 V455"/>
+  <circle cx="277.0" cy="465" r="9" fill="#fff" stroke="#111" stroke-width="0.9"/>
+  <text class="unit" x="277" y="469" text-anchor="middle">+</text>
+  <path class="line" d="M277.0,474 V490"/>
+  <circle cx="277.0" cy="490" r="2.2" fill="#111"/>
+  <path class="line" d="M311.0,428 V455"/>
+  <circle cx="311.0" cy="465" r="9" fill="#fff" stroke="#111" stroke-width="0.9"/>
+  <text class="unit" x="311" y="469" text-anchor="middle">+</text>
+  <path class="line" d="M311.0,474 V490"/>
+  <circle cx="311.0" cy="490" r="2.2" fill="#111"/>
+  <path class="line" d="M345.0,428 V455"/>
+  <circle cx="345.0" cy="465" r="9" fill="#fff" stroke="#111" stroke-width="0.9"/>
+  <text class="unit" x="345" y="469" text-anchor="middle">+</text>
+  <path class="line" d="M345.0,474 V490"/>
+  <circle cx="345.0" cy="490" r="2.2" fill="#111"/>
+  <path class="line" d="M379.0,428 V455"/>
+  <circle cx="379.0" cy="465" r="9" fill="#fff" stroke="#111" stroke-width="0.9"/>
+  <text class="unit" x="379" y="469" text-anchor="middle">+</text>
+  <path class="line" d="M379.0,474 V490"/>
+  <circle cx="379.0" cy="490" r="2.2" fill="#111"/>
+  <path class="line" d="M413.0,428 V455"/>
+  <circle cx="413.0" cy="465" r="9" fill="#fff" stroke="#111" stroke-width="0.9"/>
+  <text class="unit" x="413" y="469" text-anchor="middle">+</text>
+  <path class="line" d="M413.0,474 V490"/>
+  <circle cx="413.0" cy="490" r="2.2" fill="#111"/>
+  <path class="line" d="M447.0,428 V455"/>
+  <circle cx="447.0" cy="465" r="9" fill="#fff" stroke="#111" stroke-width="0.9"/>
+  <text class="unit" x="447" y="469" text-anchor="middle">+</text>
+  <path class="line" d="M447.0,474 V490"/>
+  <circle cx="447.0" cy="490" r="2.2" fill="#111"/>
+  <path class="line" d="M481.0,428 V455"/>
+  <circle cx="481.0" cy="465" r="9" fill="#fff" stroke="#111" stroke-width="0.9"/>
+  <text class="unit" x="481" y="469" text-anchor="middle">+</text>
+  <path class="line" d="M481.0,474 V490"/>
+  <circle cx="481.0" cy="490" r="2.2" fill="#111"/>
+  <path class="line" d="M515.0,428 V455"/>
+  <circle cx="515.0" cy="465" r="9" fill="#fff" stroke="#111" stroke-width="0.9"/>
+  <text class="unit" x="515" y="469" text-anchor="middle">+</text>
+  <path class="line" d="M515.0,474 V490"/>
+  <circle cx="515.0" cy="490" r="2.2" fill="#111"/>
+  <path class="line" d="M549.0,428 V455"/>
+  <circle cx="549.0" cy="465" r="9" fill="#fff" stroke="#111" stroke-width="0.9"/>
+  <text class="unit" x="549" y="469" text-anchor="middle">+</text>
+  <path class="line" d="M549.0,474 V490"/>
+  <circle cx="549.0" cy="490" r="2.2" fill="#111"/>
+  <path class="line" d="M583.0,428 V455"/>
+  <circle cx="583.0" cy="465" r="9" fill="#fff" stroke="#111" stroke-width="0.9"/>
+  <text class="unit" x="583" y="469" text-anchor="middle">+</text>
+  <path class="line" d="M583.0,474 V490"/>
+  <circle cx="583.0" cy="490" r="2.2" fill="#111"/>
+  <path class="line" d="M617.0,428 V455"/>
+  <circle cx="617.0" cy="465" r="9" fill="#fff" stroke="#111" stroke-width="0.9"/>
+  <text class="unit" x="617" y="469" text-anchor="middle">+</text>
+  <path class="line" d="M617.0,474 V490"/>
+  <circle cx="617.0" cy="490" r="2.2" fill="#111"/>
+  <path class="line" d="M651.0,428 V455"/>
+  <circle cx="651.0" cy="465" r="9" fill="#fff" stroke="#111" stroke-width="0.9"/>
+  <text class="unit" x="651" y="469" text-anchor="middle">+</text>
+  <path class="line" d="M651.0,474 V490"/>
+  <circle cx="651.0" cy="490" r="2.2" fill="#111"/>
+  <path class="line" d="M685.0,428 V455"/>
+  <circle cx="685.0" cy="465" r="9" fill="#fff" stroke="#111" stroke-width="0.9"/>
+  <text class="unit" x="685" y="469" text-anchor="middle">+</text>
+  <path class="line" d="M685.0,474 V490"/>
+  <circle cx="685.0" cy="490" r="2.2" fill="#111"/>
+  <path class="line" d="M719.0,428 V455"/>
+  <circle cx="719.0" cy="465" r="9" fill="#fff" stroke="#111" stroke-width="0.9"/>
+  <text class="unit" x="719" y="469" text-anchor="middle">+</text>
+  <path class="line" d="M719.0,474 V490"/>
+  <circle cx="719.0" cy="490" r="2.2" fill="#111"/>
+  <path class="line" d="M753.0,428 V455"/>
+  <circle cx="753.0" cy="465" r="9" fill="#fff" stroke="#111" stroke-width="0.9"/>
+  <text class="unit" x="753" y="469" text-anchor="middle">+</text>
+  <path class="line" d="M753.0,474 V490"/>
+  <path class="line" d="M243.0,490 H753.0"/>
+  <text class="note" x="774" y="462">split-K: adds</text>
+  <text class="note" x="774" y="477">a column's 4</text>
+  <text class="note" x="774" y="492">partial sums</text>
+  <path class="wire" d="M502,490 V530"/>
+  <circle cx="502" cy="490" r="2.2" fill="#111"/>
+  <text class="note" x="508" y="514">one output per step</text>
+  <rect class="box" x="230" y="532" width="160" height="60"/>
+  <text class="title" x="310" y="559">Output beat</text>
+  <text class="sub" x="310" y="576">16 x int32</text>
+  <rect class="box" x="430" y="532" width="200" height="60"/>
+  <text class="title" x="530" y="559">Rescale</text>
+  <text class="sub" x="530" y="576">x row scale, x vector scale</text>
+  <rect class="box" x="670" y="532" width="160" height="60"/>
+  <text class="title" x="750" y="554">Row scales</text>
+  <g>
+    <rect class="full" x="690" y="564" width="16" height="16"/>
+    <rect class="full" x="708" y="564" width="16" height="16"/>
+    <rect class="slot" x="726" y="564" width="16" height="16"/>
+    <rect class="slot" x="744" y="564" width="16" height="16"/>
+    <rect class="slot" x="762" y="564" width="16" height="16"/>
+    <rect class="slot" x="780" y="564" width="16" height="16"/>
+  </g>
+  <path class="wire" d="M428,562 H392"/>
+  <path class="wire" d="M668,562 H632"/>
+
+  <!-- ===================== Wires ===================== -->
+  <path class="cmd" d="M210,78 H258"/>
+  <path class="wire" d="M460,68 H758"/>
+  <text class="note" x="610" y="62" text-anchor="middle">reads</text>
+  <path class="wire" d="M820,96 V160 H742"/>
+  <text class="note" x="826" y="132">data</text>
+  <path class="wire" d="M470,170 H110 V288"/>
+  <path class="wire" d="M740,185 H870 V562 H832"/>
+  <path class="line" d="M617.0,200 V232 M243.0,232 H753.0"/>
+  <path class="line" d="M243.0,232 V266"/>
+  <path class="line" d="M277.0,232 V266"/>
+  <circle cx="277.0" cy="232" r="2.2" fill="#111"/>
+  <path class="line" d="M311.0,232 V266"/>
+  <circle cx="311.0" cy="232" r="2.2" fill="#111"/>
+  <path class="line" d="M345.0,232 V266"/>
+  <circle cx="345.0" cy="232" r="2.2" fill="#111"/>
+  <path class="line" d="M379.0,232 V266"/>
+  <circle cx="379.0" cy="232" r="2.2" fill="#111"/>
+  <path class="line" d="M413.0,232 V266"/>
+  <circle cx="413.0" cy="232" r="2.2" fill="#111"/>
+  <path class="line" d="M447.0,232 V266"/>
+  <circle cx="447.0" cy="232" r="2.2" fill="#111"/>
+  <path class="line" d="M481.0,232 V266"/>
+  <circle cx="481.0" cy="232" r="2.2" fill="#111"/>
+  <path class="line" d="M515.0,232 V266"/>
+  <circle cx="515.0" cy="232" r="2.2" fill="#111"/>
+  <path class="line" d="M549.0,232 V266"/>
+  <circle cx="549.0" cy="232" r="2.2" fill="#111"/>
+  <path class="line" d="M583.0,232 V266"/>
+  <circle cx="583.0" cy="232" r="2.2" fill="#111"/>
+  <path class="line" d="M617.0,232 V266"/>
+  <path class="line" d="M651.0,232 V266"/>
+  <circle cx="651.0" cy="232" r="2.2" fill="#111"/>
+  <path class="line" d="M685.0,232 V266"/>
+  <circle cx="685.0" cy="232" r="2.2" fill="#111"/>
+  <path class="line" d="M719.0,232 V266"/>
+  <circle cx="719.0" cy="232" r="2.2" fill="#111"/>
+  <path class="line" d="M753.0,232 V266"/>
+  <circle cx="617.0" cy="232" r="2.2" fill="#111"/>
+  <path class="wire" d="M310,592 V628 H895 V68 H882"/>
+  <text class="note" x="600" y="622" text-anchor="middle">writes</text>
+
+  <!-- ===================== Legend ===================== -->
+  <g transform="translate(60,702)">
+    <path class="wire" d="M0,0 H34"/>
+    <text class="legend" x="42" y="4">data flow</text>
+    <path class="cmd" d="M130,0 H164"/>
+    <text class="legend" x="172" y="4">command</text>
+    <rect class="full" x="260" y="-8" width="12" height="16"/>
+    <text class="legend" x="280" y="4">held data (beat, scale or command word)</text>
+  </g>
+</svg>
