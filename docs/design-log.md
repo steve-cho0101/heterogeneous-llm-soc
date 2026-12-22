@@ -310,3 +310,61 @@ Decisions as they were made: problem, options, choice, result.
   without it 3.80M, of which the NPU is busy 0.28M. The other 3.5M is the
   CPU between commands (element-wise ops on uncached vectors, argmax,
   command issue): not broken down yet; step 6 measures it.
+
+## Step 6: VPU
+
+### Measure first
+
+- `LLM_PROF=1` (NPU build) times each kind of CPU work with the cycle
+  counter. stories15M, cycles per token (5.26M total, +2% for the timing):
+
+  | quantize | logit hash | silu_mul | rmsnorm | NPU matvec | rope | add | argmax | rest |
+  |---|---|---|---|---|---|---|---|---|
+  | 1.49M | 1.34M | 0.83M | 0.50M | 0.30M | 0.25M | 0.24M | 0.16M | 0.15M |
+
+- The hash is a check (FNV-1a of every logit): it stays on the CPU, timed
+  apart by a marker; results are given without it.
+
+### Load, compute, store
+
+- **Choice**: each command loads its operands (DMA, realigned to byte 0 of
+  a 4 KiB buffer, so inputs need no alignment), makes passes 16 lanes per
+  cycle, then stores. One-per-vector or per-group values (64-bit divide,
+  square root) go through a sequential scalar unit: 64 and up to 32 cycles,
+  once per vector. Argmax streams 1024-element chunks.
+- **Quantize with groups and strides**: one command does all heads of K
+  (padded rows), V^T (one byte per row: strided byte writes) or q, with a
+  scale pair per group written where the KV scale arrays expect it.
+- **Not done**: overlapping load, compute and store; the buffers are byte
+  arrays with 64 write ports, fine in Verilator, to be reworked for the FPGA
+  (step 8).
+
+### Units order themselves (wait field)
+
+- Each VPU command waits for every NPU command issued before it, and the
+  reverse. The CPU waits only to read a value: a quantize scale (the next
+  matvec's command words carry it) or the token.
+- Rule removed: VPU commands not waiting on the NPU: output mismatches.
+  NPU commands not waiting on the VPU: still matches, because every matvec
+  already follows a CPU wait (for its scale). Kept: it costs nothing.
+
+### Tests
+
+- `sw/soc_tests/vpu.c`: all 9 commands against the C ops (bit-exact with
+  Python), lengths 1, 2, 15, 16, 17, 48, 64, 288, 768, 1024, inputs at odd
+  addresses, every magnitude, ties, the three quantize layouts, argmax over
+  5000, a bad command; 127 commands.
+- **Found**: softmax wrong for negative inputs: LUT entries are uint32 in C
+  and the exp2 LUT's last entry is 2^31; the RTL sign-extended it. Fixed
+  (both LUTs zero-extended).
+
+### Results (latency 30, cycles per token without the hash, outputs match)
+
+| Model | CPU only | + NPU | + NPU + VPU | NPU busy |
+|---|---|---|---|---|
+| small | 1.21M | 336K | 18.3K | 5.4K |
+| stories15M | 98.9M | 3.97M | 335K | 281K (84%) |
+
+- stories15M: 295x CPU only, 11.8x the NPU alone. The NPU is now 84% of a
+  token, close to the spec's estimate of about 240K cycles of matvec.
+- With the hash: 1.69M per token (hash 1.35M).

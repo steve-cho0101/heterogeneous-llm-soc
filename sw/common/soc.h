@@ -59,6 +59,24 @@ static inline void soc_copy(uint32_t src, uint32_t dst, uint32_t bytes,
 
 #define OP_MATVEC 1
 
+// VPU commands (rtl/vpu.sv for the arguments)
+enum {
+    VOP_DEQUANT = 1, VOP_RMSNORM = 2, VOP_QUANTIZE = 3, VOP_ROPE = 4, VOP_SOFTMAX = 5,
+    VOP_MULSC = 6, VOP_SILU = 7, VOP_ADD = 8, VOP_ARGMAX = 9
+};
+
+// Any command: header, wait count, then the arguments
+static inline void soc_cmd(uint32_t unit, uint32_t op, uint32_t wait_unit, uint32_t wait_count,
+                           const uint32_t *arg, uint32_t nargs)
+{
+    volatile uint32_t *cmd = &UNIT_REG(unit, REG_CMD);
+    *cmd = soc_header(op, wait_unit, nargs + 2);
+    *cmd = wait_count;
+    for (uint32_t i = 0; i < nargs; i++) *cmd = arg[i];
+}
+
+#define SOC_PTR(p) ((uint32_t)(uintptr_t)(p))
+
 // NPU MATVEC (rtl/npu.sv): y[r] = rescale(sum_c w[r*ws + c] * x[c]) with row
 // scale (rm, re)[r * ss] (ss 0 or 1) and vector scale (vm, ve). w, ws, x, y
 // multiples of 64; rm, re 64-byte aligned when ss is 1.

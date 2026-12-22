@@ -176,19 +176,26 @@ vector's maximum, so it is a VPU step.
 
 16 lanes of int32 fixed-point arithmetic, with its own DMA, plus a scalar
 unit (integer square root and division) for the one value per vector that
-needs it. Each command runs one operation over a vector in memory:
+needs it. Each command loads its operands into 4 KiB local buffers (any
+alignment), makes one or more passes over them, and writes the result
+(`rtl/vpu.sv`; vectors up to 1024 elements, argmax any length):
 
-| Command | Does |
-|---|---|
-| `quantize` | int32 to int8, one scale per group (the vector, or each head) |
-| `dequant` | int8 row with its scale to int32 (embedding) |
-| `rmsnorm` | x / rms(x) x weight |
-| `rope` | rotate pairs by the position's cos/sin row |
-| `softmax` | max, exp, sum, divide |
-| `mul_scales` | times a scale per element (V scales into probabilities) |
-| `silu_mul` | SiLU(a) x b |
-| `add` | saturating add (residual) |
-| `argmax` | index of the largest value |
+| Op | Command | Arguments | Does |
+|---|---|---|---|
+| 1 | `dequant` | q, n, m, e, y | int8 row with its scale to int32 (embedding) |
+| 2 | `rmsnorm` | x, w, n, y, eps | x / rms(x) x weight |
+| 3 | `quantize` | x, n, group, q, q_es, q_gs, sm, se, s_gs, inv127 (m, e) | int32 to int8, one scale per group; strided output (K rows, V^T columns) |
+| 4 | `rope` | x, cos, sin, n, hs, y | rotate pairs by the position's cos/sin row |
+| 5 | `softmax` | x, n, y, lut, log2e, exp2_bits | max, exp, sum, divide |
+| 6 | `mul_scales` | x, m, e, n, out_frac, y | times a scale per element (V scales into probabilities) |
+| 7 | `silu_mul` | a, b, n, y, lut, sig_range, sig_step_bits | SiLU(a) x b |
+| 8 | `add` | a, b, n, y | saturating add (residual) |
+| 9 | `argmax` | x, n, y | index of the first largest value |
+
+Vector outputs are 64-byte aligned. With both units, each VPU command
+waits (wait field) for every NPU command issued before it and the reverse;
+the CPU waits only to read a value: a quantize scale for the next matvec's
+command, and the token.
 
 ## Memory map
 
@@ -345,7 +352,8 @@ The core is used as is, from the submodule:
    `sw/soc_tests/`)
 5. NPU: split-K matvec, DMA, unit tests; matmuls offloaded (done:
    `rtl/npu.sv`, `make llm-sim LLM_NPU=1`; matmul mode later, if time)
-6. VPU: operations, DMA, unit tests; element-wise steps offloaded
+6. VPU: operations, DMA, unit tests; element-wise steps offloaded (done:
+   `rtl/vpu.sv`, `make llm-sim LLM_VPU=1`)
 7. Full system in simulation: small model bit-exact, then stories15M; cycles
    per token for the three configurations
 8. AWS F2: core clock in Vivado, shell wrapper (XSIM), host program, build

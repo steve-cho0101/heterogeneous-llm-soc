@@ -126,7 +126,7 @@ $(BUILD)/sw/%.elf: sw/tests/%.c $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(CORE)/sw/common/crt0.S $< -o $@
 
-$(BUILD)/sw/%.elf: sw/soc_tests/%.c sw/common/soc.h sw/llm/ops.c sw/llm/ops.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
+$(BUILD)/sw/%.elf: sw/soc_tests/%.c sw/common/soc.h sw/llm/ops.c sw/llm/ops.h sw/llm/llm.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common -Isw/llm $(CORE)/sw/common/crt0.S $< sw/llm/ops.c -lgcc -o $@
 
@@ -200,11 +200,18 @@ ref-float-check: $(BUILD)/llama2c/run
 ref-compare:
 	$(PYTHON) -m ref.run --mode compare --steps 120 --prompt "Once upon a time"
 
-# Self-checking SoC tests (sw/soc_tests): pass = exit code 0
-soc-test: $(SIM_BIN) $(SOC_TESTS:%=$(BUILD)/sw/%.hex)
+# Self-checking SoC tests (sw/soc_tests): pass = exit code 0. The small
+# model's image gives the VPU test its LUTs and constants.
+SOC_IMG := $(BUILD)/llm/soc_test.img
+
+$(SOC_IMG): ref/*.py
+	@mkdir -p $(dir $@)
+	$(PYTHON) -m ref.export --model small --steps 1 -o $@
+
+soc-test: $(SIM_BIN) $(SOC_TESTS:%=$(BUILD)/sw/%.hex) $(SOC_IMG)
 	@fail=0; for t in $(SOC_TESTS); do \
-	  $(SIM_BIN) +HEX=$(BUILD)/sw/$$t.hex +MAX_CYCLES=$(SOC_MAX_CYCLES) +SEED=$(SEED) > $(BUILD)/sim/$$t.log 2>&1; \
-	  rc=$$?; grep -E "^(mmio|copy|order|npu):" $(BUILD)/sim/$$t.log || true; \
+	  $(SIM_BIN) +HEX=$(BUILD)/sw/$$t.hex +IMAGE=$(SOC_IMG) +MAX_CYCLES=$(SOC_MAX_CYCLES) +SEED=$(SEED) > $(BUILD)/sim/$$t.log 2>&1; \
+	  rc=$$?; grep -E "^(mmio|copy|order|npu|vpu):" $(BUILD)/sim/$$t.log || true; \
 	  if [ $$rc -ne 0 ] || ! grep -q "^PASS" $(BUILD)/sim/$$t.log; then echo "FAIL: $$t"; tail -3 $(BUILD)/sim/$$t.log; fail=1; fi; \
 	done; exit $$fail
 
@@ -219,9 +226,11 @@ else
 LLM_PROMPT ?= Once upon a time
 endif
 LLM_NPU    ?= 0
+LLM_PROF   ?= 0
+LLM_VPU    ?= 0
 # The prompt's hash is in the name, so a new prompt makes a new image
 LLM_NAME   := $(LLM_MODEL)_$(LLM_STEPS)_$(shell printf '%s' '$(LLM_PROMPT)' | shasum | cut -c1-6)
-LLM_ELF    := $(if $(filter 1,$(LLM_NPU)),llm_npu,llm)
+LLM_ELF    := $(if $(filter 1,$(LLM_VPU)),llm_vpu,$(if $(filter 1,$(LLM_NPU)),llm_npu,llm)$(if $(filter 1,$(LLM_PROF)),_prof))
 LLM_RUN    := $(LLM_NAME)_$(LLM_ELF)
 LLM_IMG    := $(BUILD)/llm/$(LLM_NAME).img
 LLM_SRC    := sw/llm/model.c sw/llm/ops.c
@@ -240,7 +249,16 @@ $(BUILD)/sw/llm.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) sw/common/soc.h $(C
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common $(CORE)/sw/common/crt0.S sw/llm/main_soc.c $(LLM_SRC) -lgcc -o $@
 
-# Matvecs on the NPU
+# NPU and VPU (LLM_VPU=1)
+$(BUILD)/sw/llm_vpu.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) sw/common/soc.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common -DLLM_NPU -DLLM_VPU $(CORE)/sw/common/crt0.S sw/llm/main_soc.c $(LLM_SRC) -lgcc -o $@
+
+# Matvecs on the NPU; _prof: cycles per kind of work (LLM_PROF=1)
+$(BUILD)/sw/llm_npu_prof.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) sw/common/soc.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common -DLLM_NPU -DLLM_PROF $(CORE)/sw/common/crt0.S sw/llm/main_soc.c $(LLM_SRC) -lgcc -o $@
+
 $(BUILD)/sw/llm_npu.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) sw/common/soc.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common -DLLM_NPU $(CORE)/sw/common/crt0.S sw/llm/main_soc.c $(LLM_SRC) -lgcc -o $@

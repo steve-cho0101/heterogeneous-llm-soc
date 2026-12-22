@@ -3,8 +3,10 @@
 
     python3 scripts/llm_report.py <sim log> <console output> <expected> [tokenizer.bin]
 
-The log has "MARK <pos> <cycle> npu_busy=<cycles>" at the start of each
-position and "MARK -1 ..." at the end (sw/llm/model.c); the console has the tokens and
+The log has "MARK <pos> <cycle> npu_busy=<n> vpu_busy=<n>" at the start of
+each position, "MARK <0x80000000 | pos> ..." where the logit hash (a check,
+not the model) starts, and "MARK -1 ..." at the end (sw/llm/model.c). Cycles
+per token are reported with and without the hash. The console has the tokens and
 logit hash, which must equal the expected file (ref/export.py). With a
 tokenizer, the tokens are also printed as text.
 """
@@ -17,21 +19,41 @@ def main() -> None:
     if len(sys.argv) not in (4, 5):
         sys.exit(__doc__)
     log, out, want = (open(f).read() for f in sys.argv[1:4])
+    # Profile lines (LLM_PROF build): "P <kind> <cycles>"
+    prof = [l.split() for l in out.splitlines() if l.startswith("P ")]
+    out = "".join(l + "\n" for l in out.splitlines() if not l.startswith("P "))
     marks = []
     for l in log.splitlines():
         if l.startswith("MARK "):
             f = l.split()
-            busy = int(f[3].split("=")[1]) if len(f) > 3 else 0
+            busy = {k: int(v) for k, v in (x.split("=") for x in f[3:])}
             marks.append((int(f[1]), int(f[2]), busy))
     ok = out == want
     print("output matches the reference" if ok else f"MISMATCH\n  sim: {out!r}\n  ref: {want!r}")
-    if len(marks) >= 2:
-        per = [b[1] - a[1] for a, b in zip(marks, marks[1:])]
-        print(f"{len(per)} positions: {sum(per)} cycles, {sum(per) / len(per):.0f} per token "
+    # Position starts (>= 0), hash starts (< -1), the end (-1)
+    starts = [m for m in marks if m[0] >= 0 or m[0] == -1]
+    if len(starts) >= 2:
+        per = [b[1] - a[1] for a, b in zip(starts, starts[1:])]
+        n = len(per)
+        print(f"{n} positions: {sum(per)} cycles, {sum(per) / n:.0f} per token "
               f"(first {per[0]}, last {per[-1]})")
-        npu = (marks[-1][2] - marks[0][2]) / len(per)
-        if npu:
-            print(f"  NPU busy {npu:.0f} cycles per token ({100 * npu * len(per) / sum(per):.1f}%)")
+        hashes = [b[1] - a[1] for a, b in zip(marks, marks[1:]) if a[0] < -1]
+        if hashes:
+            model = sum(per) - sum(hashes)
+            print(f"  without the logit hash (a check): {model / n:.0f} per token; "
+                  f"hash {sum(hashes) / n:.0f}")
+        for unit in ("npu_busy", "vpu_busy"):
+            busy = (starts[-1][2].get(unit, 0) - starts[0][2].get(unit, 0)) / n
+            if busy:
+                print(f"  {unit.split('_')[0].upper()} busy {busy:.0f} cycles per token")
+    if prof and len(marks) >= 2:
+        n = len(marks) - 1
+        total = starts[-1][1] - starts[0][1]
+        print("  profile, cycles per token:")
+        for _, kind, cyc in sorted(prof, key=lambda p: -int(p[2])):
+            print(f"    {kind:<11} {int(cyc) / n:>10.0f}  {100 * int(cyc) / total:5.1f}%")
+        rest = total - sum(int(p[2]) for p in prof)
+        print(f"    {'other':<11} {rest / n:>10.0f}  {100 * rest / total:5.1f}%")
     if len(sys.argv) == 5 and out.startswith("T "):
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
         from ref.tokenizer import Tokenizer
