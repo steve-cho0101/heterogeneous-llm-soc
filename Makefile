@@ -28,11 +28,13 @@
 # Memory: MEM_LATENCY=30 cycles per access, plus 0..JITTER random cycles
 # (SEED= picks them), plus WR_DELAY for writes. Core: PRED=0/1/2, ICACHE=/DCACHE= bytes, MSHRS=, WIDTH=1/2.
 # MMIO_LAT=: cycles an MMIO read takes before it samples its register.
+# MEM_QUEUE=: requests of each kind the memory holds (reads in flight).
 
 TEST        ?= smoke
 N           ?= 20
 START       ?= 1
 MAX_CYCLES  ?= 1000000
+SOC_MAX_CYCLES ?= 20000000
 MEM_LATENCY ?= 30
 JITTER      ?= 0
 WR_DELAY    ?= 0
@@ -43,6 +45,7 @@ DCACHE      ?= 4096
 MSHRS       ?= 4
 WIDTH       ?= 2
 MMIO_LAT    ?= 2
+MEM_QUEUE   ?= 64
 TRACE       ?= 1
 
 RISCV_PREFIX ?= riscv64-unknown-elf-
@@ -85,7 +88,7 @@ lint:
 # rebuilds after any edit (make 3.81 on macOS compares whole seconds, so an
 # edit in the same second as a build would otherwise be missed)
 RTL_HASH := $(shell cat $(RTL) $(TB) | shasum | cut -c1-10)
-SIM_DIR  := $(BUILD)/sim/lat$(MEM_LATENCY)_j$(JITTER)_wd$(WR_DELAY)_p$(PRED)_c$(ICACHE)_$(DCACHE)_m$(MSHRS)_w$(WIDTH)_io$(MMIO_LAT)_$(RTL_HASH)
+SIM_DIR  := $(BUILD)/sim/lat$(MEM_LATENCY)_j$(JITTER)_wd$(WR_DELAY)_p$(PRED)_c$(ICACHE)_$(DCACHE)_m$(MSHRS)_w$(WIDTH)_io$(MMIO_LAT)_q$(MEM_QUEUE)_$(RTL_HASH)
 SIM_BIN  := $(SIM_DIR)/Vsoc_tb
 
 # Rebuilt from an empty folder: Verilator's incremental rebuild of a --binary
@@ -95,7 +98,7 @@ $(SIM_BIN): $(RTL) $(TB)
 	@mkdir -p $(BUILD)/sim
 	$(VERILATOR) --binary $(VERILATOR_FLAGS) -Wno-BLKSEQ --trace-vcd --top-module soc_tb \
 	  -GMEM_LAT=$(MEM_LATENCY) -GJITTER=$(JITTER) -GWR_DELAY=$(WR_DELAY) -GPRED=$(PRED) -GIC_BYTES=$(ICACHE) \
-	  -GDC_BYTES=$(DCACHE) -GMSHRS=$(MSHRS) -GWIDTH=$(WIDTH) -GMMIO_LAT=$(MMIO_LAT) \
+	  -GDC_BYTES=$(DCACHE) -GMSHRS=$(MSHRS) -GWIDTH=$(WIDTH) -GMMIO_LAT=$(MMIO_LAT) -GMEM_QUEUE=$(MEM_QUEUE) \
 	  --Mdir $(SIM_DIR) -o Vsoc_tb $(RTL) $(TB)
 
 sim: $(SIM_BIN) $(BUILD)/sw/$(TEST).hex
@@ -123,9 +126,9 @@ $(BUILD)/sw/%.elf: sw/tests/%.c $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(CORE)/sw/common/crt0.S $< -o $@
 
-$(BUILD)/sw/%.elf: sw/soc_tests/%.c sw/common/soc.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
+$(BUILD)/sw/%.elf: sw/soc_tests/%.c sw/common/soc.h sw/llm/ops.c sw/llm/ops.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common $(CORE)/sw/common/crt0.S $< -o $@
+	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common -Isw/llm $(CORE)/sw/common/crt0.S $< sw/llm/ops.c -lgcc -o $@
 
 # Random programs from the seed in the name; urand_ moves the data area
 # (base register s0) to the uncached range
@@ -163,7 +166,7 @@ test:
 	done; exit $$fail
 
 RUN_FLAGS = --start $(START) --count $(N) -- MEM_LATENCY=$(MEM_LATENCY) JITTER=$(JITTER) WR_DELAY=$(WR_DELAY) \
-            PRED=$(PRED) ICACHE=$(ICACHE) DCACHE=$(DCACHE) MSHRS=$(MSHRS) WIDTH=$(WIDTH) MMIO_LAT=$(MMIO_LAT)
+            PRED=$(PRED) ICACHE=$(ICACHE) DCACHE=$(DCACHE) MSHRS=$(MSHRS) WIDTH=$(WIDTH) MMIO_LAT=$(MMIO_LAT) MEM_QUEUE=$(MEM_QUEUE)
 
 random:
 	$(PYTHON) scripts/run_random.py --prefix rand $(RUN_FLAGS)
@@ -200,8 +203,8 @@ ref-compare:
 # Self-checking SoC tests (sw/soc_tests): pass = exit code 0
 soc-test: $(SIM_BIN) $(SOC_TESTS:%=$(BUILD)/sw/%.hex)
 	@fail=0; for t in $(SOC_TESTS); do \
-	  $(SIM_BIN) +HEX=$(BUILD)/sw/$$t.hex +MAX_CYCLES=$(MAX_CYCLES) +SEED=$(SEED) > $(BUILD)/sim/$$t.log 2>&1; \
-	  rc=$$?; grep -E "^(mmio|copy|order):" $(BUILD)/sim/$$t.log || true; \
+	  $(SIM_BIN) +HEX=$(BUILD)/sw/$$t.hex +MAX_CYCLES=$(SOC_MAX_CYCLES) +SEED=$(SEED) > $(BUILD)/sim/$$t.log 2>&1; \
+	  rc=$$?; grep -E "^(mmio|copy|order|npu):" $(BUILD)/sim/$$t.log || true; \
 	  if [ $$rc -ne 0 ] || ! grep -q "^PASS" $(BUILD)/sim/$$t.log; then echo "FAIL: $$t"; tail -3 $(BUILD)/sim/$$t.log; fail=1; fi; \
 	done; exit $$fail
 
@@ -210,8 +213,16 @@ soc-test: $(SIM_BIN) $(SOC_TESTS:%=$(BUILD)/sw/%.hex)
 # ---------------------------------------------------------------------------
 LLM_MODEL  ?= small
 LLM_STEPS  ?= 8
-LLM_PROMPT ?= $(if $(filter small,$(LLM_MODEL)),1,483,321,351,Once upon a time)
-LLM_NAME   := $(LLM_MODEL)_$(LLM_STEPS)
+ifeq ($(LLM_MODEL),small)
+LLM_PROMPT ?= 1,483,321,351
+else
+LLM_PROMPT ?= Once upon a time
+endif
+LLM_NPU    ?= 0
+# The prompt's hash is in the name, so a new prompt makes a new image
+LLM_NAME   := $(LLM_MODEL)_$(LLM_STEPS)_$(shell printf '%s' '$(LLM_PROMPT)' | shasum | cut -c1-6)
+LLM_ELF    := $(if $(filter 1,$(LLM_NPU)),llm_npu,llm)
+LLM_RUN    := $(LLM_NAME)_$(LLM_ELF)
 LLM_IMG    := $(BUILD)/llm/$(LLM_NAME).img
 LLM_SRC    := sw/llm/model.c sw/llm/ops.c
 LLM_HDR    := sw/llm/llm.h sw/llm/ops.h
@@ -225,20 +236,25 @@ $(BUILD)/llm/host: sw/llm/host.c $(LLM_SRC) $(LLM_HDR)
 	@mkdir -p $(dir $@)
 	cc -O2 -Wall -Wextra -o $@ sw/llm/host.c $(LLM_SRC)
 
-$(BUILD)/sw/llm.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
+$(BUILD)/sw/llm.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) sw/common/soc.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wall -Wextra $(CORE)/sw/common/crt0.S sw/llm/main_soc.c $(LLM_SRC) -lgcc -o $@
+	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common $(CORE)/sw/common/crt0.S sw/llm/main_soc.c $(LLM_SRC) -lgcc -o $@
+
+# Matvecs on the NPU
+$(BUILD)/sw/llm_npu.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) sw/common/soc.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common -DLLM_NPU $(CORE)/sw/common/crt0.S sw/llm/main_soc.c $(LLM_SRC) -lgcc -o $@
 
 llm-host: $(BUILD)/llm/host $(LLM_IMG)
 	$(BUILD)/llm/host $(LLM_IMG) > $(BUILD)/llm/$(LLM_NAME).host.out
 	@cmp -s $(BUILD)/llm/$(LLM_NAME).host.out $(LLM_IMG:.img=.expected) && echo "host output matches the reference" \
 	  || (echo "MISMATCH"; diff $(BUILD)/llm/$(LLM_NAME).host.out $(LLM_IMG:.img=.expected); exit 1)
 
-llm-sim: $(SIM_BIN) $(BUILD)/sw/llm.hex $(LLM_IMG)
-	$(SIM_BIN) +HEX=$(BUILD)/sw/llm.hex +IMAGE=$(LLM_IMG) +CONSOLE=$(BUILD)/llm/$(LLM_NAME).soc.out \
-	  +MAX_CYCLES=$(MAX_CYCLES) +SEED=$(SEED) > $(BUILD)/llm/$(LLM_NAME).log || (tail -5 $(BUILD)/llm/$(LLM_NAME).log; exit 1)
-	@grep -E "^cycles=" $(BUILD)/llm/$(LLM_NAME).log
-	$(PYTHON) scripts/llm_report.py $(BUILD)/llm/$(LLM_NAME).log $(BUILD)/llm/$(LLM_NAME).soc.out $(LLM_IMG:.img=.expected) \
+llm-sim: $(SIM_BIN) $(BUILD)/sw/$(LLM_ELF).hex $(LLM_IMG)
+	$(SIM_BIN) +HEX=$(BUILD)/sw/$(LLM_ELF).hex +IMAGE=$(LLM_IMG) +CONSOLE=$(BUILD)/llm/$(LLM_RUN).soc.out \
+	  +MAX_CYCLES=$(MAX_CYCLES) +SEED=$(SEED) > $(BUILD)/llm/$(LLM_RUN).log || (tail -5 $(BUILD)/llm/$(LLM_RUN).log; exit 1)
+	@grep -E "^cycles=" $(BUILD)/llm/$(LLM_RUN).log
+	$(PYTHON) scripts/llm_report.py $(BUILD)/llm/$(LLM_RUN).log $(BUILD)/llm/$(LLM_RUN).soc.out $(LLM_IMG:.img=.expected) \
 	  $(if $(filter small,$(LLM_MODEL)),,models/tokenizer.bin)
 
 clean:

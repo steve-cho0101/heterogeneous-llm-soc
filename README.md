@@ -27,10 +27,12 @@ git submodule update --init
   (1.23M for the small model), at 30-cycle memory latency.
 - Step 4 done: MMIO block, uncached address decode, command queues and a
   copy engine (DMA); every ordering rule has a test that fails without it.
+- Step 5 done: the NPU (split-K matvec on a systolic array, with its own
+  DMA). stories15M: 100M -> 5.1M cycles per token, matching the reference.
 
 ```
 rtl/        soc_top, D-side router, AXI bridges, arbiter, uncached decode,
-            MMIO block, command queue, copy engine
+            MMIO block, command queue, copy engine, NPU
 tb/         testbench, AXI memory model
 sw/tests/   test programs compared with the reference model (plus core/sw/tests)
 sw/soc_tests/  self-checking tests of MMIO and the ordering rules
@@ -53,7 +55,7 @@ make test JITTER=40 WR_DELAY=100   # random memory latency, slow writes
 make random N=100               # random programs (data cached)
 make urandom N=100              # random programs (data uncached)
 make sim TEST=stream TRACE=0    # no commit trace, for long runs
-make soc-test                   # MMIO, copy engine, ordering rules
+make soc-test                   # MMIO, copy engine, ordering rules, NPU
 make soc-test MMIO_LAT=60       # slow MMIO reads: shows stale reads without the dependency
 
 make models                     # download stories15M (models/, not committed)
@@ -65,6 +67,7 @@ python3 -m ref.run --mode fixed --prompt "Once upon a time"
 make llm-host                   # the C model natively, vs the reference
 make llm-sim MAX_CYCLES=20000000   # ... on the SoC: output check, cycles per token
 make llm-sim LLM_MODEL=stories15M LLM_STEPS=2 MAX_CYCLES=600000000
+make llm-sim LLM_NPU=1 LLM_MODEL=stories15M LLM_STEPS=8 MAX_CYCLES=600000000   # matvecs on the NPU
 ```
 
 The reference also needs numpy and pytest.

@@ -150,13 +150,27 @@ size.
 | Matmul (optional, built last) | prompt processing (many tokens) | standard: rows are tokens; weights reused across tokens | up to 256 |
 
 At 64 MACs per cycle a token takes about 240K cycles of matvec (144K of them
-the classifier), against about 15M multiply-adds of software on the CPU. The
+the classifier), against about 15M multiply-adds of software on the CPU
+(measured in step 5: the NPU is busy 280K cycles per stories15M token). The
 prompt can be processed one token at a time with matvec, as llama2.c does,
 so matmul mode is only a speedup.
 
-Commands: operand addresses, sizes, strides, scales and the mode. Results are
-written back as int32 Q16.16 (`matvec` in the reference): quantizing needs
-the whole vector's maximum, so it is a VPU step.
+Split-K as built (`rtl/npu.sv`): a group is 16 output rows; each step loads
+one 64-byte weight beat (one row, one tile of 64 inputs) into that row's
+column. Array row i takes bytes 16i..16i+15 of every tile, so the K split
+is interleaved per tile and memory is read in whole beats. Input bytes move
+one column per step (the systolic skew); each column's 4 partial sums are
+added when it starts its next group, one output per step into one rescale
+pipeline. Rows past the end are zero steps (no read).
+
+Command MATVEC (opcode 1): `w, w_stride, rows, cols, x, rm, re, s_stride,
+vm, ve, y`. `w`, `w_stride`, `x`, `y` are multiples of 64; `cols` ≤ 1024;
+row scales per row (`s_stride` 1, 64-byte aligned) or one for all
+(`s_stride` 0). Bytes past `cols` in `w` and `x` are ignored, rows past
+`rows` in y's last beat are not written. So the image pads weight rows to
+64 bytes, and the K cache pads each head's row to 64 bytes. Results are
+int32 Q16.16 (`matvec` in the reference): quantizing needs the whole
+vector's maximum, so it is a VPU step.
 
 ## VPU
 
@@ -329,8 +343,8 @@ The core is used as is, from the submodule:
 4. MMIO, uncached router, ordering rules (done: `rtl/mmio.sv`,
    `rtl/uc_demux.sv`, `rtl/cmd_queue.sv`, `rtl/copy_engine.sv`,
    `sw/soc_tests/`)
-5. NPU: split-K matvec, DMA, unit tests; matmuls offloaded (matmul mode
-   last, if time)
+5. NPU: split-K matvec, DMA, unit tests; matmuls offloaded (done:
+   `rtl/npu.sv`, `make llm-sim LLM_NPU=1`; matmul mode later, if time)
 6. VPU: operations, DMA, unit tests; element-wise steps offloaded
 7. Full system in simulation: small model bit-exact, then stories15M; cycles
    per token for the three configurations
@@ -343,7 +357,10 @@ The core is used as is, from the submodule:
 - **SoC clock**: the core's critical path is long (150 gate levels in
   Yosys); its FPGA clock is unknown until Vivado reports it.
 - **DDR bandwidth**: 64 B per cycle is the port's width; what DDR4 actually
-  sustains at the SoC clock is measured in step 8.
+  sustains at the SoC clock is measured in step 8. One beat per cycle needs
+  about latency-many reads in flight: the memory model takes 64
+  (`MEM_QUEUE`); with 16 the NPU got half the bandwidth (step 5). How many
+  the F2 DDR path accepts is to be measured.
 - **Simulation speed**: the core alone runs about 0.9M cycles/s in Verilator
   with caches (measured), and its commit trace is about 60 bytes per cycle.
   A stories15M token is about 240K NPU cycles plus CPU work; a CPU-only token

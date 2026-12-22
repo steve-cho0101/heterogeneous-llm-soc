@@ -6,7 +6,8 @@
 
 #include <stdint.h>
 
-#define LLM_MAGIC 0x314D4C4Cu   // "LLM1"
+#define LLM_MAGIC 0x324D4C4Cu   // "LLM2"
+#define A64(n)    (((n) + 63u) & ~63u)   // matrix rows are padded to this (bytes)
 
 // Header: 32 words at the start of the image. Offsets are from the image base.
 typedef struct {
@@ -23,7 +24,7 @@ typedef struct {
     uint32_t pad;
 } llm_header_t;
 
-typedef struct { uint32_t w, m, e; } llm_matrix_t;   // int8 rows; int32 scale pairs per row
+typedef struct { uint32_t w, m, e; } llm_matrix_t;   // int8 rows (stride A64(cols)); int32 scale pairs per row
 
 typedef struct {
     uint32_t rms_att, rms_ffn;                  // int32 Q16.16

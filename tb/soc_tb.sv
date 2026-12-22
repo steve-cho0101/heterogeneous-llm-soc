@@ -27,7 +27,8 @@ module soc_tb
   parameter int DC_BYTES = DCACHE_BYTES,
   parameter int MSHRS    = DCACHE_MSHRS,
   parameter int WIDTH    = 2,
-  parameter int MMIO_LAT = 2
+  parameter int MMIO_LAT = 2,
+  parameter int MEM_QUEUE = 64
 );
 
   logic          clk;
@@ -64,7 +65,7 @@ module soc_tb
     .mark_value    (mark_value)
   );
 
-  axi_mem #(.LATENCY(MEM_LAT), .JITTER(JITTER), .WR_DELAY(WR_DELAY)) u_mem (
+  axi_mem #(.LATENCY(MEM_LAT), .JITTER(JITTER), .WR_DELAY(WR_DELAY), .QUEUE(MEM_QUEUE)) u_mem (
     .clk  (clk),
     .rst  (rst),
     .req  (axi_req),
@@ -75,6 +76,7 @@ module soc_tb
   longint max_cycles, cycles, retired;
   int     trace_fd = 0;
   int     seed;
+  longint npu_busy;        // cycles the NPU had a command (accelerator use)
   bit     ended;           // the store to TOHOST has committed
   longint end_cycles;
   logic [31:0] image [RAM_BYTES / 4];
@@ -107,7 +109,7 @@ module soc_tb
 
   initial begin
     rst = 1'b1;
-    cycles = 0;  retired = 0;  ended = 1'b0;  end_cycles = 0;
+    cycles = 0;  retired = 0;  ended = 1'b0;  end_cycles = 0;  npu_busy = 0;
     if (!$value$plusargs("HEX=%s", hex_file)) $fatal(1, "missing +HEX=<program.hex>");
     if (!$value$plusargs("MAX_CYCLES=%d", max_cycles)) max_cycles = 100000;
     if ($value$plusargs("SEED=%d", seed)) void'($urandom(seed));
@@ -138,7 +140,8 @@ module soc_tb
       if (console_fd != 0) $fwrite(console_fd, "%c", console_byte);
       else                 $write("%c", console_byte);
     end
-    if (!rst && mark_valid) $display("MARK %0d %0d", $signed(mark_value), cycles);
+    if (!rst && mark_valid) $display("MARK %0d %0d npu_busy=%0d", $signed(mark_value), cycles, npu_busy);
+    if (!rst && dut.u_npu.busy) npu_busy <= npu_busy + 1;
   end
 
   always @(posedge clk) begin

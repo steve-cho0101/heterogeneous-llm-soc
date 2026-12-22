@@ -20,7 +20,7 @@ from . import model as M
 from .fixed_model import P_FRAC, P_ROW
 from .quantize import QMatrix, QModel, quantize
 
-MAGIC = 0x314D4C4C            # "LLM1"
+MAGIC = 0x324D4C4C            # "LLM2"
 ALIGN = 64
 HEADER_WORDS = 32
 LAYER_WORDS = 2 + 7 * 3       # rms_att, rms_ffn, then (w, m, e) for wq wk wv wo w1 w2 w3
@@ -43,15 +43,29 @@ def i32(a) -> bytes:
     return (a & 0xFFFFFFFF).astype("<u4").tobytes()
 
 
+def a64(n: int) -> int:
+    return -(-n // ALIGN) * ALIGN
+
+
 def put_matrix(img: Image, mat: QMatrix) -> list[int]:
-    return [img.put(np.ascontiguousarray(mat.w).tobytes()), img.put(i32(mat.m)), img.put(i32(mat.e))]
+    """Rows padded to a multiple of 64 bytes (the NPU reads whole beats)."""
+    rows, cols = mat.w.shape
+    w = np.zeros((rows, a64(cols)), np.int8)
+    w[:, :cols] = mat.w
+    return [img.put(w.tobytes()), img.put(i32(mat.m)), img.put(i32(mat.e))]
+
+
+VECTORS = 16                  # vectors the NPU build keeps in the scratch area
 
 
 def scratch_bytes(c: M.Config) -> int:
-    """KV cache and its scales, logits: see sw/llm/llm.h."""
-    kv = c.n_layers * c.seq_len * c.dim                    # int8 each, K and V
-    scales = c.n_layers * c.seq_len * c.n_heads * 4 * 4    # k_m, k_e, v_m, v_e
-    return 2 * kv + scales + 4 * c.vocab_size + 4 * ALIGN
+    """KV cache and its scales, logits, vectors: see sw/llm/model.c."""
+    hs = c.dim // c.n_heads
+    k = c.n_layers * c.n_heads * c.seq_len * a64(hs)      # int8, head rows padded
+    vt = c.n_layers * c.dim * c.seq_len                  # int8
+    scales = 4 * a64(4 * c.n_layers * c.seq_len * c.n_heads)
+    vec = VECTORS * a64(4 * max(c.dim, c.hidden_dim, c.seq_len, c.n_heads * a64(hs)))
+    return a64(k) + a64(vt) + scales + a64(4 * c.vocab_size) + vec
 
 
 def build(qm: QModel, prompt: list[int], steps: int) -> bytes:

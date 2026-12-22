@@ -7,6 +7,7 @@
 //                                            \--> mmio               |      in simulation, DDR on F2)
 //                                                  |  units' registers
 //                                                  +--> copy_engine --+   (DMA: a master)
+//                                                  +--> npu ----------+   (with its own DMA)
 //
 // The core and caches are used unchanged from core/. A store to TOHOST_ADDR
 // ends the program; the value stored is the exit code (0 = pass).
@@ -111,8 +112,8 @@ module soc_top
     .stats       (dc_stats)
   );
 
-  // AXI masters: 0 I-cache, 1 D-cache, 2 uncached (shared range), 3 copy engine
-  localparam int M = 4;
+  // AXI masters: 0 I-cache, 1 D-cache, 2 uncached (shared range), 3 copy engine, 4 NPU
+  localparam int M = 5;
   axi_req_t  axi_req  [M];
   axi_resp_t axi_resp [M];
 
@@ -190,10 +191,21 @@ module soc_top
     .axi_resp   (axi_resp[3])
   );
 
-  // Not built yet: the system block (window 0) has no counter; NPU and VPU
-  // take writes and read 0
+  npu u_npu (
+    .clk        (clk),
+    .rst        (rst),
+    .reg_req    (unit_req[UNIT_NPU]),
+    .reg_resp   (unit_resp[UNIT_NPU]),
+    .done_all   (done_all),
+    .done_count (done_all[UNIT_NPU]),
+    .axi_req    (axi_req[4]),
+    .axi_resp   (axi_resp[4])
+  );
+
+  // Not built yet: the system block (window 0) has no counter; the VPU
+  // takes writes and reads 0
   for (genvar k = 0; k < UNITS; k++) begin : g_absent
-    if (k != UNIT_COPY) begin : g
+    if (k != UNIT_COPY && k != UNIT_NPU) begin : g
       assign unit_resp[k] = '{ready: 1'b1, rdata: '0};
       assign done_all[k]  = '0;
     end

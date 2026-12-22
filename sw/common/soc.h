@@ -57,6 +57,32 @@ static inline void soc_copy(uint32_t src, uint32_t dst, uint32_t bytes,
     *cmd = bytes;
 }
 
+#define OP_MATVEC 1
+
+// NPU MATVEC (rtl/npu.sv): y[r] = rescale(sum_c w[r*ws + c] * x[c]) with row
+// scale (rm, re)[r * ss] (ss 0 or 1) and vector scale (vm, ve). w, ws, x, y
+// multiples of 64; rm, re 64-byte aligned when ss is 1.
+static inline void soc_matvec(const void *w, uint32_t ws, uint32_t rows, uint32_t cols,
+                              const void *x, const void *rm, const void *re, uint32_t ss,
+                              int32_t vm, int32_t ve, void *y,
+                              uint32_t wait_unit, uint32_t wait_count)
+{
+    volatile uint32_t *cmd = &UNIT_REG(UNIT_NPU, REG_CMD);
+    *cmd = soc_header(OP_MATVEC, wait_unit, 13);
+    *cmd = wait_count;
+    *cmd = (uint32_t)(uintptr_t)w;
+    *cmd = ws;
+    *cmd = rows;
+    *cmd = cols;
+    *cmd = (uint32_t)(uintptr_t)x;
+    *cmd = (uint32_t)(uintptr_t)rm;
+    *cmd = (uint32_t)(uintptr_t)re;
+    *cmd = ss;
+    *cmd = (uint32_t)vm;
+    *cmd = (uint32_t)ve;
+    *cmd = (uint32_t)(uintptr_t)y;
+}
+
 // Zero that depends on c: add it to a result address
 static inline uint32_t soc_dep(uint32_t c)
 {

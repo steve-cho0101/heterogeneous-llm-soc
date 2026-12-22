@@ -4,6 +4,7 @@
 //
 //   - takes one read and one write (AW + W together) per cycle, up to QUEUE of
 //     each outstanding; gives one R and one B per cycle: 64 B/cycle each way
+//     (only if QUEUE >= LATENCY: a master gets QUEUE / LATENCY beats per cycle)
 //   - each answer is due LATENCY + random(0..JITTER) cycles after its request,
 //     plus WR_DELAY for writes (DDR controllers serve reads ahead of buffered
 //     writes); answers with the same id keep their order, others may pass
@@ -18,7 +19,7 @@ module axi_mem
   parameter int LATENCY = 30,
   parameter int JITTER  = 0,
   parameter int WR_DELAY = 0,
-  parameter int QUEUE   = 16
+  parameter int QUEUE   = 64
 )(
   input  logic      clk,
   input  logic      rst,

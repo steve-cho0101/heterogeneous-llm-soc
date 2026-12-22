@@ -237,3 +237,76 @@ Decisions as they were made: problem, options, choice, result.
   whatever the address: a register read right after a write to it returns
   the written value without reaching the bus. Rule: software never reads
   back a register it just wrote (the registers are write-only or read-only).
+
+## Step 5: NPU (split-K matvec)
+
+### Array and data order
+
+- **Problem**: split-K matvec at 64 MACs per cycle (one 64-byte beat) on an
+  output-stationary array. Splitting K into contiguous quarters needs four
+  scattered reads per step; memory gives whole beats of one row.
+- **Choice**: 16 output rows per group, one column each. A step loads one
+  beat (row j, tile b) into column j's shift register; array row i takes
+  bytes 16i..16i+15 of every tile (K split interleaved per tile). Input
+  bytes enter at column 0 and move one column per step, meeting each
+  column's bytes in time. A column's 4 sums are added the step after its
+  next group starts: one output per step, so one rescale pipeline.
+- **Built**: 4 x 16 PEs (the rows split-K uses); matmul mode (16 rows) is
+  still optional.
+
+### Alignment instead of a realign unit
+
+- **Problem**: rows of 288 bytes and K heads of 48 bytes are not beat
+  aligned.
+- **Options**: realign unaligned rows in hardware; pad in memory.
+- **Choice**: pad. A 288-byte row takes 5 beats either way, so padding
+  costs no bandwidth; a 48-byte head row padded to 64 takes 1 beat instead
+  of 1-2. The image pads weight rows (format LLM2); the K cache is
+  [layer][head][pos][64]; KV scales are [layer][head][pos] (stride 1). The
+  NPU ignores bytes past `cols`, so pad contents don't matter.
+
+### Memory model queue
+
+- **Found**: 288x288 took 3011 cycles for 1457 steps; reads were accepted
+  every other cycle. `axi_mem` held 16 reads, and at latency 30 that caps a
+  master at 16/30 beats per cycle.
+- **Choice**: `MEM_QUEUE` knob, default 64 (a pipelined DDR path). 288x288:
+  1565 busy cycles, 53 MACs per cycle (57.6 is the limit with 288-byte rows
+  in 320-byte beats). Whether F2's DDR path keeps that many reads in flight
+  is measured in step 8.
+
+### Tests
+
+- `sw/soc_tests/npu.c`: 10 shapes (1x1, 16x64 +- 1, 288x288, 48x768,
+  5x1024, per-row and shared scales, saturation, garbage past `cols`, rows
+  past the end not written), 4 queued commands, x delivered by the copy
+  engine with the NPU waiting on it, a bad command. Reference: `op_matvec`
+  in C, bit-exact with Python (step 3). All pass at latency 1, 30 with
+  jitter and write delay, 100 with queue 16, WIDTH=1/PRED=0, MMIO_LAT=60.
+- **Found**: a bad command never completed (DONE stuck): it now walks
+  nothing and completes.
+- Rule removed: the NPU command not waiting on the copy engine fails the
+  test (once the copy is made slow enough to lose the race: a 1 KiB copy
+  always finished before the 13 command words were in).
+- Address dependency removed from the model program: the small model still
+  matched (timing); the rule stays, shown by `order` (60/64 stale).
+
+### Found: the default prompts were wrong
+
+- `$(if ...,1,483,321,351,Once upon a time)` splits at every comma: the
+  small model ran prompt `1`, stories15M the text `483`. Outputs matched
+  anyway (expected files come from the same prompt). Fixed, and the image
+  name now has the prompt's hash so a new prompt rebuilds it.
+
+### Results (latency 30, cycles per token, output matches the reference)
+
+| Model | CPU only | NPU | NPU busy |
+|---|---|---|---|
+| small (8 positions) | 1.24M | 356K | 5.3K (1.5%) |
+| stories15M (8 positions; CPU only: 2) | 100.0M | 5.14M | 280K (5.5%) |
+
+- stories15M: "Once upon a time, there was a", 19.5x faster than CPU only.
+- The logit hash (a check, 32000 uncached loads) is 1.34M of the 5.14M;
+  without it 3.80M, of which the NPU is busy 0.28M. The other 3.5M is the
+  CPU between commands (element-wise ops on uncached vectors, argmax,
+  command issue): not broken down yet; step 6 measures it.
