@@ -134,3 +134,50 @@ Decisions as they were made: problem, options, choice, result.
   any op changes the hash; the hardware must reproduce it.
 - The small model alone repeats one token after a few steps, so its golden
   run uses a random prompt to cover varied inputs.
+
+## Step 3: CPU-only inference in C
+
+### One program, any model
+
+- **Problem**: the C program needs the quantized model, and should not be
+  rebuilt per model or prompt.
+- **Choice**: `ref/export.py` writes a model image (header of offsets, then
+  the tensors, LUTs and the prompt), loaded at `0x4000_0000`. The program
+  reads the header, so one binary runs the small model and stories15M. The
+  KV cache and logits go in the scratch area after the image, laid out as
+  the NPU will read them (K rows per position, V transposed).
+
+### Check the C natively first
+
+- **Problem**: debugging a bit mismatch in a 10M-cycle simulation is slow.
+- **Choice**: the same C files build natively (`sw/llm/host.c`). Each op is
+  tested against `ref/fixed_ops.py` through ctypes on random and extreme
+  inputs (`tests/test_c_ops.py`); whole runs compare tokens and a hash of
+  every logit (`tests/test_llm_host.py`). Only then the SoC run.
+- **Result**: C matched Python on the first native run, and the SoC matched
+  on its first run.
+
+### Console and timing before MMIO
+
+- **Choice**: until the MMIO block (step 4), the testbench watches AXI
+  writes: `0x2000_0000` prints a byte, `0x2000_0004` prints a marker with
+  the cycle count. The core has no cycle CSR; markers time each position.
+
+### Baseline: limited by uncached weight loads
+
+- **Measured** (small model, 8 positions, cycles per token):
+
+  | Memory latency | Cycles per token | IPC |
+  |---|---|---|
+  | 1 | 647K | 1.63 |
+  | 30 | 1.23M | 0.86 |
+  | 100 | 2.82M | 0.37 |
+
+- The inner loop is 23 instructions per 4 MACs (one uncached word load).
+  The 32-entry ROB holds about 1.4 iterations, so about one weight load is
+  in flight: memory latency, not instructions, sets the speed beyond a few
+  cycles of latency. Weights cannot be cached (64 KiB cacheable, step 1).
+- **stories15M** (2 positions, latency 30): 99.8M cycles per token, IPC
+  0.94, 6.6 cycles per MAC (longer rows than the small model's). About
+  200M cycles in 2 minutes of simulation. At 100 MHz that would be about
+  1 token per second: the number the NPU and VPU are measured against.

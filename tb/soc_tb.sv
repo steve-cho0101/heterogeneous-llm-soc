@@ -8,7 +8,13 @@
 //   +TRACE=<file>       write the commit trace here (leave out for long runs)
 //   +MAX_CYCLES=<n>     give up after n cycles (default 100000)
 //   +SEED=<n>           seed for the memory's random latency (JITTER > 0)
+//   +IMAGE=<file>       binary loaded at IMAGE_BASE (the model image, ref/export.py)
+//   +CONSOLE=<file>     bytes stored to CONSOLE_ADDR go here (default: stdout)
 //   +WAVE               dump waves to wave.vcd
+//
+// Until the MMIO block exists (build step 4), the testbench watches the AXI
+// writes: a store to CONSOLE_ADDR prints its low byte, and a store to
+// MARK_ADDR prints "MARK <value> <cycle>" (timing of the program's phases).
 
 module soc_tb
   import core_pkg::*;
@@ -65,6 +71,34 @@ module soc_tb
   bit     ended;           // the store to TOHOST has committed
   longint end_cycles;
   logic [31:0] image [RAM_BYTES / 4];
+  string  image_file, console_file;
+  int     console_fd = 0;
+
+  localparam logic [31:0] IMAGE_BASE   = 32'h4000_0000;
+  localparam logic [31:0] CONSOLE_ADDR = 32'h2000_0000;
+  localparam logic [31:0] MARK_ADDR    = 32'h2000_0004;
+
+  task automatic load_image(string file);
+    int fd, c, n;
+    logic [31:0] w;
+    fd = $fopen(file, "rb");
+    if (fd == 0) $fatal(1, "cannot open %s", file);
+    n = 0;
+    w = '0;
+    c = $fgetc(fd);
+    while (c != -1) begin
+      w[8 * (n % 4) +: 8] = 8'(c);
+      n++;
+      if (n % 4 == 0) begin
+        u_mem.write_word(IMAGE_BASE + 32'(n - 4), w);
+        w = '0;
+      end
+      c = $fgetc(fd);
+    end
+    if (n % 4 != 0) u_mem.write_word(IMAGE_BASE + 32'(n - n % 4), w);
+    $fclose(fd);
+    $display("loaded %s: %0d bytes at %h", file, n, IMAGE_BASE);
+  endtask
 
   initial begin
     rst = 1'b1;
@@ -85,8 +119,25 @@ module soc_tb
     $readmemh(hex_file, image);
     repeat (2) @(posedge clk);       // after the memory's reset clears it
     foreach (image[i]) if (image[i] != 0) u_mem.write_word(4 * i, image[i]);
+    if ($value$plusargs("IMAGE=%s", image_file)) load_image(image_file);
+    if ($value$plusargs("CONSOLE=%s", console_file)) begin
+      console_fd = $fopen(console_file, "w");
+      if (console_fd == 0) $fatal(1, "cannot open %s", console_file);
+    end
     repeat (3) @(posedge clk);
     rst <= 1'b0;
+  end
+
+  // Console and marker: writes the memory accepts this cycle
+  always @(posedge clk) begin
+    if (!rst && axi_req.aw.valid && axi_req.w.valid && axi_resp.aw_ready) begin
+      automatic logic [31:0] data = axi_req.w.data[32 * axi_req.aw.addr[5:2] +: 32];
+      if (axi_req.aw.addr == CONSOLE_ADDR) begin
+        if (console_fd != 0) $fwrite(console_fd, "%c", data[7:0]);
+        else                 $write("%c", data[7:0]);
+      end
+      if (axi_req.aw.addr == MARK_ADDR) $display("MARK %0d %0d", $signed(data), cycles);
+    end
   end
 
   always @(posedge clk) begin
@@ -120,6 +171,7 @@ module soc_tb
 
       if (halt) begin
         if (trace_fd != 0) $fclose(trace_fd);
+        if (console_fd != 0) $fclose(console_fd);
         $display("cycles=%0d retired=%0d IPC=%0.3f flushes=%0d (memory latency %0d, jitter %0d, write delay %0d)",
                  end_cycles, retired, end_cycles == 0 ? 0.0 : real'(retired) / real'(end_cycles),
                  dut.u_core.perf.flushes, MEM_LAT, JITTER, WR_DELAY);

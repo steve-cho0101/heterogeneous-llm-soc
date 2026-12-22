@@ -22,11 +22,15 @@ git submodule update --init
   memory model, matching the reference model.
 - Step 2 done: Python reference of the fixed-point model (`ref/`), checked
   against llama2.c; 97.5% argmax agreement with the float model.
+- Step 3 done: the model in C on the core, CPU only (`sw/llm/`), matching
+  the reference bit for bit: 99.8M cycles per token for stories15M
+  (1.23M for the small model), at 30-cycle memory latency.
 
 ```
 rtl/        soc_top, D-side router, AXI bridges, arbiter
 tb/         testbench, AXI memory model
 sw/tests/   SoC test programs (plus core/sw/tests)
+sw/llm/     the model program: fixed-point ops and forward pass in C
 scripts/    reference model with the SoC's memory, random-test runner, download
 ref/        Python reference: float model, fixed-point model, integer ops
 tests/      tests of the Python reference
@@ -50,6 +54,10 @@ make ref-test                   # reference: op tests, golden tokens
 make ref-float-check            # float reference vs llama2.c run.c
 make ref-compare                # fixed point vs float
 python3 -m ref.run --mode fixed --prompt "Once upon a time"
+
+make llm-host                   # the C model natively, vs the reference
+make llm-sim                    # ... on the SoC: output check, cycles per token
+make llm-sim LLM_MODEL=stories15M LLM_STEPS=2 MAX_CYCLES=600000000
 ```
 
 The reference also needs numpy and pytest.

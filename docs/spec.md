@@ -285,7 +285,8 @@ The core is used as is, from the submodule:
    SoC (behind AXI bridges, with a memory model) (done)
 2. Python reference: download stories15M, quantize, fixed-point forward pass,
    small random model (done: `ref/`)
-3. CPU-only inference in C on the core (small model): the baseline
+3. CPU-only inference in C on the core (small model): the baseline (done:
+   `sw/llm/`)
 4. MMIO, uncached router, ordering rules
 5. NPU: split-K matvec, DMA, unit tests; matmuls offloaded (matmul mode
    last, if time)

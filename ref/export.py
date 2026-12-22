@@ -1,0 +1,136 @@
+"""The model image: everything the C program needs, as one binary loaded at
+the shared range (0x4000_0000). Layout in sw/llm/llm.h; the two must agree.
+
+    python3 -m ref.export --model small --prompt-tokens 1,483,321 --steps 8 -o build/llm/small.img
+
+The image holds the run too (prompt and steps), so one program runs any
+model. The scratch area (KV cache, logits) follows the image; the header
+gives its size.
+"""
+
+import argparse
+import hashlib
+import pathlib
+import struct
+
+import numpy as np
+
+from . import fixed_ops as F
+from . import model as M
+from .fixed_model import P_FRAC, P_ROW
+from .quantize import QMatrix, QModel, quantize
+
+MAGIC = 0x314D4C4C            # "LLM1"
+ALIGN = 64
+HEADER_WORDS = 32
+LAYER_WORDS = 2 + 7 * 3       # rms_att, rms_ffn, then (w, m, e) for wq wk wv wo w1 w2 w3
+
+
+class Image:
+    def __init__(self):
+        self.buf = bytearray(4 * HEADER_WORDS)
+
+    def put(self, data: bytes) -> int:
+        self.buf += b"\0" * (-len(self.buf) % ALIGN)
+        off = len(self.buf)
+        self.buf += data
+        return off
+
+
+def i32(a) -> bytes:
+    a = np.asarray(a, np.int64)
+    assert a.min() >= -(1 << 31) and a.max() < (1 << 32)
+    return (a & 0xFFFFFFFF).astype("<u4").tobytes()
+
+
+def put_matrix(img: Image, mat: QMatrix) -> list[int]:
+    return [img.put(np.ascontiguousarray(mat.w).tobytes()), img.put(i32(mat.m)), img.put(i32(mat.e))]
+
+
+def scratch_bytes(c: M.Config) -> int:
+    """KV cache and its scales, logits: see sw/llm/llm.h."""
+    kv = c.n_layers * c.seq_len * c.dim                    # int8 each, K and V
+    scales = c.n_layers * c.seq_len * c.n_heads * 4 * 4    # k_m, k_e, v_m, v_e
+    return 2 * kv + scales + 4 * c.vocab_size + 4 * ALIGN
+
+
+def build(qm: QModel, prompt: list[int], steps: int) -> bytes:
+    c = qm.cfg
+    img = Image()
+    emb = put_matrix(img, qm.embedding)
+    rms_final = img.put(i32(qm.rms_final))
+    cos, sin = img.put(i32(qm.rope_cos)), img.put(i32(qm.rope_sin))
+    exp2 = img.put(i32(F.EXP2_LUT))
+    sig = img.put(i32(F.SIG_LUT))
+    prompt_off = img.put(i32(prompt))
+    layers = []
+    for L in qm.layers:
+        words = [img.put(i32(L.rms_att)), img.put(i32(L.rms_ffn))]
+        for mat in (L.wq, L.wk, L.wv, L.wo, L.w1, L.w2, L.w3):
+            words += put_matrix(img, mat)
+        layers.append(words)
+    layers_off = img.put(i32(np.array(layers).reshape(-1)))
+    img.buf += b"\0" * (-len(img.buf) % ALIGN)
+    scratch = len(img.buf)
+
+    header = [MAGIC, c.dim, c.hidden_dim, c.n_layers, c.n_heads, c.vocab_size, c.seq_len,
+              len(prompt), steps, prompt_off,
+              F.LOG2E, F.INV127[0], F.INV127[1], F.RMS_EPS, P_ROW[0], P_ROW[1], P_FRAC,
+              F.EXP2_BITS, F.SIG_RANGE, F.SIG_STEP_BITS,
+              emb[0], emb[1], emb[2], rms_final, cos, sin, exp2, sig, layers_off,
+              scratch, scratch_bytes(c), 0]
+    assert len(header) == HEADER_WORDS
+    img.buf[:4 * HEADER_WORDS] = struct.pack(f"<{HEADER_WORDS}I", *header)
+    return bytes(img.buf)
+
+
+def fnv1a(h: int, data: bytes) -> int:
+    for b in data:
+        h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+    return h
+
+
+def expected(qm: QModel, prompt: list[int], steps: int) -> str:
+    """What the C program prints: the tokens, and FNV-1a of every logit."""
+    from .fixed_model import FixedModel
+    from .run import generate
+    net = FixedModel(qm)
+    h = [0x811C9DC5]
+    fwd = net.forward
+
+    def forward(token, pos):
+        logits = fwd(token, pos)
+        h[0] = fnv1a(h[0], logits.astype("<i4").tobytes())
+        return logits
+
+    net.forward = forward
+    toks = generate(net, prompt, steps)
+    return f"T {','.join(map(str, toks))}\nH {h[0]:08x}\n"
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--model", default="small")
+    p.add_argument("--prompt", help="text (stories15M)")
+    p.add_argument("--prompt-tokens", help="comma-separated token ids")
+    p.add_argument("--steps", type=int, default=8)
+    p.add_argument("-o", "--out", type=pathlib.Path, required=True)
+    a = p.parse_args()
+
+    qm = quantize(M.get(a.model))
+    if a.prompt_tokens:
+        prompt = [int(t) for t in a.prompt_tokens.split(",")]
+    elif a.prompt:
+        from .tokenizer import Tokenizer
+        prompt = Tokenizer(M.MODELS / "tokenizer.bin", qm.cfg.vocab_size).encode(a.prompt)
+    else:
+        prompt = [1]
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    data = build(qm, prompt, a.steps)
+    a.out.write_bytes(data)
+    a.out.with_suffix(".expected").write_text(expected(qm, prompt, a.steps))
+    print(f"{a.out}: {len(data)} bytes, sha256 {hashlib.sha256(data).hexdigest()[:16]}")
+
+
+if __name__ == "__main__":
+    main()

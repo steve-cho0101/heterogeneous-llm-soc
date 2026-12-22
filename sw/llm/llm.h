@@ -1,0 +1,42 @@
+// llm.h - the model image (written by ref/export.py; the two must agree) and
+// the hooks each platform provides (SoC: main_soc.c; host: host.c).
+
+#ifndef LLM_H
+#define LLM_H
+
+#include <stdint.h>
+
+#define LLM_MAGIC 0x314D4C4Cu   // "LLM1"
+
+// Header: 32 words at the start of the image. Offsets are from the image base.
+typedef struct {
+    uint32_t magic;
+    uint32_t dim, hidden, n_layers, n_heads, vocab, seq_len;
+    uint32_t n_prompt, steps, prompt;          // the run: prompt tokens (int32)
+    int32_t  log2e, inv127_m, inv127_e, rms_eps, p_row_m, p_row_e, p_frac;
+    uint32_t exp2_bits, sig_range, sig_step_bits;
+    uint32_t emb_w, emb_m, emb_e;               // embedding / classifier (int8, scale pairs)
+    uint32_t rms_final, rope_cos, rope_sin;     // int32
+    uint32_t exp2_lut, sig_lut;                 // uint32
+    uint32_t layers;                            // n_layers x llm_layer_t
+    uint32_t scratch, scratch_bytes;            // free area after the image
+    uint32_t pad;
+} llm_header_t;
+
+typedef struct { uint32_t w, m, e; } llm_matrix_t;   // int8 rows; int32 scale pairs per row
+
+typedef struct {
+    uint32_t rms_att, rms_ffn;                  // int32 Q16.16
+    llm_matrix_t wq, wk, wv, wo, w1, w2, w3;
+} llm_layer_t;
+
+// Platform hooks
+extern const uint8_t *llm_image;               // the image base
+extern uint8_t       *llm_scratch;             // header->scratch_bytes of writable memory
+void llm_putc(char c);
+void llm_mark(uint32_t v);                     // a timing marker (SoC: the testbench prints the cycle)
+
+// Runs the prompt and steps in the header; prints "T <tokens>\nH <hash>\n"
+void llm_run(void);
+
+#endif

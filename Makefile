@@ -18,6 +18,11 @@
 #   make ref-test             tests of the Python reference (ops, golden tokens)
 #   make ref-float-check      float reference vs llama2.c's run.c: same text
 #   make ref-compare          fixed point vs float: agreement, sample text
+#
+#   make llm-host             the model program (sw/llm) natively, vs the reference
+#   make llm-sim              ... on the SoC in simulation: output vs the reference,
+#                             cycles per token (LLM_MODEL=small|stories15M,
+#                             LLM_STEPS=8, LLM_PROMPT=<text or ids>)
 #   make clean
 #
 # Memory: MEM_LATENCY=30 cycles per access, plus 0..JITTER random cycles
@@ -61,7 +66,8 @@ TESTS  := $(sort $(basename $(notdir $(wildcard $(CORE)/sw/tests/*.S $(CORE)/sw/
 CFLAGS := -march=rv32im_zicsr -mabi=ilp32 -O2 -nostdlib -nostartfiles -ffreestanding \
           -mno-relax -T $(CORE)/sw/common/link.ld
 
-.PHONY: all lint sw sim iss check test random urandom models ref-test ref-float-check ref-compare clean
+.PHONY: all lint sw sim iss check test random urandom models ref-test ref-float-check ref-compare \
+        llm-host llm-sim clean
 .SECONDARY:
 
 all: lint
@@ -183,6 +189,42 @@ ref-float-check: $(BUILD)/llama2c/run
 
 ref-compare:
 	$(PYTHON) -m ref.run --mode compare --steps 120 --prompt "Once upon a time"
+
+# ---------------------------------------------------------------------------
+# The model program (sw/llm): CPU only for now
+# ---------------------------------------------------------------------------
+LLM_MODEL  ?= small
+LLM_STEPS  ?= 8
+LLM_PROMPT ?= $(if $(filter small,$(LLM_MODEL)),1,483,321,351,Once upon a time)
+LLM_NAME   := $(LLM_MODEL)_$(LLM_STEPS)
+LLM_IMG    := $(BUILD)/llm/$(LLM_NAME).img
+LLM_SRC    := sw/llm/model.c sw/llm/ops.c
+LLM_HDR    := sw/llm/llm.h sw/llm/ops.h
+
+$(LLM_IMG): ref/*.py
+	@mkdir -p $(dir $@)
+	$(PYTHON) -m ref.export --model $(LLM_MODEL) --steps $(LLM_STEPS) -o $@ \
+	  $(if $(filter small,$(LLM_MODEL)),--prompt-tokens "$(LLM_PROMPT)",--prompt "$(LLM_PROMPT)")
+
+$(BUILD)/llm/host: sw/llm/host.c $(LLM_SRC) $(LLM_HDR)
+	@mkdir -p $(dir $@)
+	cc -O2 -Wall -Wextra -o $@ sw/llm/host.c $(LLM_SRC)
+
+$(BUILD)/sw/llm.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Wall -Wextra $(CORE)/sw/common/crt0.S sw/llm/main_soc.c $(LLM_SRC) -lgcc -o $@
+
+llm-host: $(BUILD)/llm/host $(LLM_IMG)
+	$(BUILD)/llm/host $(LLM_IMG) > $(BUILD)/llm/$(LLM_NAME).host.out
+	@cmp -s $(BUILD)/llm/$(LLM_NAME).host.out $(LLM_IMG:.img=.expected) && echo "host output matches the reference" \
+	  || (echo "MISMATCH"; diff $(BUILD)/llm/$(LLM_NAME).host.out $(LLM_IMG:.img=.expected); exit 1)
+
+llm-sim: $(SIM_BIN) $(BUILD)/sw/llm.hex $(LLM_IMG)
+	$(SIM_BIN) +HEX=$(BUILD)/sw/llm.hex +IMAGE=$(LLM_IMG) +CONSOLE=$(BUILD)/llm/$(LLM_NAME).soc.out \
+	  +MAX_CYCLES=$(MAX_CYCLES) +SEED=$(SEED) > $(BUILD)/llm/$(LLM_NAME).log || (tail -5 $(BUILD)/llm/$(LLM_NAME).log; exit 1)
+	@grep -E "^cycles=" $(BUILD)/llm/$(LLM_NAME).log
+	$(PYTHON) scripts/llm_report.py $(BUILD)/llm/$(LLM_NAME).log $(BUILD)/llm/$(LLM_NAME).soc.out $(LLM_IMG:.img=.expected) \
+	  $(if $(filter small,$(LLM_MODEL)),,models/tokenizer.bin)
 
 clean:
 	rm -rf $(BUILD) wave.vcd
