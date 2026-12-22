@@ -18,14 +18,18 @@ git submodule update --init
 
 ## Status
 
-Step 1 done: the core runs its test programs behind AXI bridges and a
-memory model, matching the reference model.
+- Step 1 done: the core runs its test programs behind AXI bridges and a
+  memory model, matching the reference model.
+- Step 2 done: Python reference of the fixed-point model (`ref/`), checked
+  against llama2.c; 97.5% argmax agreement with the float model.
 
 ```
 rtl/        soc_top, D-side router, AXI bridges, arbiter
 tb/         testbench, AXI memory model
 sw/tests/   SoC test programs (plus core/sw/tests)
-scripts/    reference model with the SoC's memory, random-test runner
+scripts/    reference model with the SoC's memory, random-test runner, download
+ref/        Python reference: float model, fixed-point model, integer ops
+tests/      tests of the Python reference
 ```
 
 ## Running
@@ -40,4 +44,12 @@ make test JITTER=40 WR_DELAY=100   # random memory latency, slow writes
 make random N=100               # random programs (data cached)
 make urandom N=100              # random programs (data uncached)
 make sim TEST=stream TRACE=0    # no commit trace, for long runs
+
+make models                     # download stories15M (models/, not committed)
+make ref-test                   # reference: op tests, golden tokens
+make ref-float-check            # float reference vs llama2.c run.c
+make ref-compare                # fixed point vs float
+python3 -m ref.run --mode fixed --prompt "Once upon a time"
 ```
+
+The reference also needs numpy and pytest.

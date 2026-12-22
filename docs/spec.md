@@ -65,44 +65,61 @@ committed.
 
 ### Fixed point
 
-The core has no FPU, so everything is integer:
+The core has no FPU, so everything is integer. The exact definition is the
+Python reference, [ref/fixed_ops.py](../ref/fixed_ops.py): one function per
+NPU or VPU command, which the hardware must match bit for bit.
 
-- **Weights**: int8, one scale per output row.
-- **Activations into a matmul**: int8, one scale per vector, set from its
-  largest value (the VPU finds it).
-- **Accumulation**: int32 in the NPU.
-- **Rescaling a matvec result**: two multiplies, the row's fixed scale (a
-  table precomputed with the weights) then the vector's scale. A combined
-  per-row scale would have to be recomputed every token (32000 rows for the
-  classifier).
-- **Reductions** (sum of squares, sums): 64-bit accumulators. Squares of
-  Q16.16 values overflow int32.
-- **KV cache**: int8, one scale per position. For the weighted sum over V the
-  position's scale lies along the summed dimension, where the NPU cannot
-  apply it, so the VPU multiplies it into the softmax probabilities before
-  they are quantized.
-- **Residual stream and everything between matmuls**: int32 fixed point
-  (Q16.16).
-- **Scales**: never floats; each is an int32 multiplier and a shift, as in
-  integer-only inference.
-- **Nonlinear functions** (exp, SiLU, 1/sqrt, 1/x, sin and cos for RoPE):
-  lookup tables plus interpolation, identical in the VPU and the reference.
+| Item | Format |
+|---|---|
+| Activations, residual stream | int32 Q16.16, saturating |
+| Weights | int8, one scale per output row (max / 127) |
+| Matvec input | int8, one scale per vector (VPU `quantize`); per head for q, K and V |
+| Accumulation | int32 (exact: at most 127 x 127 x 768) |
+| Scales | a pair (M, e) = M x 2^-e, M in [2^30, 2^31): a 31-bit mantissa and a shift. Products renormalize (`pair_mul`) |
+| Rounding | round half up: (v + 2^(s-1)) >> s |
+| KV cache | int8, one scale per (position, head) |
 
-The Python reference implements exactly these steps, so hardware and
-reference match bit for bit. A second check compares the fixed-point model's
-tokens with the float model's to confirm quantization keeps the text sensible.
+- **Matvec rescale**: two multiplies, the row's scale (a table stored with
+  the weights) then the vector's scale; result Q16.16.
+- **1/sqrt(head size)** is folded into Wq offline.
+- **V scales** lie along the summed dimension of the weighted sum, so the
+  VPU multiplies them into the softmax probabilities first, keeping 24
+  fractional bits, before quantizing.
+- **exp**: 2^(x log2 e), the fraction from a 257-entry table with linear
+  interpolation (error under 1.5 LSB).
+- **SiLU**: x times sigmoid from a 1025-entry table over [-16, 16)
+  (error 1.2e-5).
+- **1/sqrt (RMSNorm) and 1/x (softmax, quantize)**: exact integer square
+  root and division of one scalar per vector, not tables: a sequential unit
+  in the VPU, a few dozen cycles per vector.
+- **RoPE**: a cos/sin table per position (Q2.30; 256 x 24 x 2 x 4 B = 48 KiB for stories15M) in
+  memory, computed offline.
+- **Reductions**: 64-bit.
+
+Accuracy (`make ref-compare`), against the float model on 4 prompts:
+
+| Measure | Result |
+|---|---|
+| Float model vs llama2.c `run.c` | same text, 100 tokens, 3 prompts |
+| Fixed point vs float, argmax at each position (fed the float model's tokens) | 97.5% agree |
+| Fixed point vs float, logit error (RMS / RMS) | 3.6% |
+| Free run, "Once upon a time" | first 116 tokens identical |
+
+The error is the int8 formats, not the integer arithmetic: rounding only to
+int8 in float gives 97.3% and 3.3%. One scale per 32 activations instead of
+per vector would gain about 1 point (design log, step 2).
 
 ## Who does what
 
 | Step | CPU | NPU | VPU |
 |---|---|---|---|
-| Token embedding lookup | copy a row | | |
-| RMSNorm | | | sum of squares, 1/sqrt, scale |
+| Token embedding lookup | address of the row | | dequantize the int8 row |
+| RMSNorm | | | sum of squares, integer sqrt and divide, scale |
 | Quantize to int8 | | | max abs, requantize |
 | Q, K, V, output, FFN projections | | int8 matvec | |
-| RoPE | | | rotate pairs (sin/cos table) |
+| RoPE | | | rotate pairs (cos/sin table in memory) |
 | Attention scores, weighted sum | | int8 matvec over the cache | fold V scales into the probabilities |
-| Softmax | | | max, exp, sum, 1/x |
+| Softmax | | | max, exp, sum, divide |
 | SiLU and gating | | | SiLU, multiply |
 | Residual add | | | add |
 | Classifier | | int8 matvec (288 x 32000) | |
@@ -138,15 +155,26 @@ prompt can be processed one token at a time with matvec, as llama2.c does,
 so matmul mode is only a speedup.
 
 Commands: operand addresses, sizes, strides, scales and the mode. Results are
-written back as int32 or, after requantization, int8.
+written back as int32 Q16.16 (`matvec` in the reference): quantizing needs
+the whole vector's maximum, so it is a VPU step.
 
 ## VPU
 
-16 lanes of int32 fixed-point arithmetic, with its own DMA. Operations: add,
-multiply, multiply by a scale and shift, max and sum reductions (64-bit
-sums), max abs, argmax (max with its index), lookup-table functions (exp,
-SiLU, 1/sqrt, 1/x), RoPE rotation, requantize to int8. Each command runs one
-operation over a vector in memory.
+16 lanes of int32 fixed-point arithmetic, with its own DMA, plus a scalar
+unit (integer square root and division) for the one value per vector that
+needs it. Each command runs one operation over a vector in memory:
+
+| Command | Does |
+|---|---|
+| `quantize` | int32 to int8, one scale per group (the vector, or each head) |
+| `dequant` | int8 row with its scale to int32 (embedding) |
+| `rmsnorm` | x / rms(x) x weight |
+| `rope` | rotate pairs by the position's cos/sin row |
+| `softmax` | max, exp, sum, divide |
+| `mul_scales` | times a scale per element (V scales into probabilities) |
+| `silu_mul` | SiLU(a) x b |
+| `add` | saturating add (residual) |
+| `argmax` | index of the largest value |
 
 ## Memory map
 
@@ -254,9 +282,9 @@ The core is used as is, from the submodule:
 ## Build steps
 
 1. Repo, submodule, build system; the core runs its test programs in the new
-   SoC (behind AXI bridges, with a memory model)
+   SoC (behind AXI bridges, with a memory model) (done)
 2. Python reference: download stories15M, quantize, fixed-point forward pass,
-   small random model
+   small random model (done: `ref/`)
 3. CPU-only inference in C on the core (small model): the baseline
 4. MMIO, uncached router, ordering rules
 5. NPU: split-K matvec, DMA, unit tests; matmuls offloaded (matmul mode

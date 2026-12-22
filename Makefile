@@ -13,6 +13,11 @@
 #                             seeds START..START+N-1; data in the cached range
 #   make urandom N=100        the same programs with their data in the
 #                             uncached range (TEST=urand_<seed> for one)
+#
+#   make models               download stories15M and its tokenizer (models/)
+#   make ref-test             tests of the Python reference (ops, golden tokens)
+#   make ref-float-check      float reference vs llama2.c's run.c: same text
+#   make ref-compare          fixed point vs float: agreement, sample text
 #   make clean
 #
 # Memory: MEM_LATENCY=30 cycles per access, plus 0..JITTER random cycles
@@ -56,7 +61,7 @@ TESTS  := $(sort $(basename $(notdir $(wildcard $(CORE)/sw/tests/*.S $(CORE)/sw/
 CFLAGS := -march=rv32im_zicsr -mabi=ilp32 -O2 -nostdlib -nostartfiles -ffreestanding \
           -mno-relax -T $(CORE)/sw/common/link.ld
 
-.PHONY: all lint sw sim iss check test random urandom clean
+.PHONY: all lint sw sim iss check test random urandom models ref-test ref-float-check ref-compare clean
 .SECONDARY:
 
 all: lint
@@ -152,6 +157,32 @@ random:
 
 urandom:
 	$(PYTHON) scripts/run_random.py --prefix urand $(RUN_FLAGS)
+
+# ---------------------------------------------------------------------------
+# Python reference (ref/)
+# ---------------------------------------------------------------------------
+PROMPTS := "Once upon a time" "Lily wanted a red ball" "The dragon"
+
+models:
+	$(PYTHON) scripts/download.py
+
+ref-test:
+	$(PYTHON) -m pytest tests -q
+
+$(BUILD)/llama2c/run: models/run.c
+	@mkdir -p $(dir $@)
+	cc -O2 -o $@ $< -lm
+
+ref-float-check: $(BUILD)/llama2c/run
+	@for p in $(PROMPTS); do \
+	  $(BUILD)/llama2c/run models/stories15M.bin -z models/tokenizer.bin -t 0 -n 100 -i "$$p" 2>/dev/null > $(BUILD)/llama2c/c.txt; \
+	  $(PYTHON) -m ref.run --mode float --steps 100 --prompt "$$p" > $(BUILD)/llama2c/py.txt; \
+	  if cmp -s $(BUILD)/llama2c/c.txt $(BUILD)/llama2c/py.txt; then echo "same text: $$p"; \
+	  else echo "DIFFERENT: $$p"; exit 1; fi; \
+	done
+
+ref-compare:
+	$(PYTHON) -m ref.run --mode compare --steps 120 --prompt "Once upon a time"
 
 clean:
 	rm -rf $(BUILD) wave.vcd

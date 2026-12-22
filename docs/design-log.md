@@ -61,3 +61,76 @@ Decisions as they were made: problem, options, choice, result.
   3.81 (macOS) compares whole-second timestamps, and a file restored in the
   same second as a build was not rebuilt. The sim directory name now includes
   a hash of the RTL contents.
+
+## Step 2: Python reference
+
+### The float model first
+
+- **Problem**: the fixed-point model is judged against the float model, so
+  the float model has to be right.
+- **Choice**: `ref/float_model.py` and `ref/tokenizer.py` follow llama2.c's
+  `run.c` (pinned commit) line by line; `make ref-float-check` compiles
+  `run.c` and compares the generated text.
+- **Result**: same text, 100 tokens, 3 prompts.
+
+### Scales as normalized pairs
+
+- **Problem**: every rescale is a real number; the hardware has none.
+- **Options**: a multiplier with a fixed shift per command (loses precision
+  when scales vary); a combined per-row scale (recomputed every token); a
+  normalized pair (M, e), M in [2^30, 2^31), like a float without exponent
+  bias.
+- **Choice**: pairs. Products renormalize with one multiply and a compare
+  (`pair_mul`); quantize builds its scale from the vector's max exactly
+  (`pair_from_int`) times a constant 1/127.
+
+### Square root and division: exact, not tables
+
+- **Problem**: RMSNorm needs 1/sqrt, softmax and quantize need 1/x, once per
+  vector.
+- **Options**: tables with interpolation (spec); exact integer isqrt and
+  division.
+- **Choice**: exact. One scalar per vector, so a sequential unit costs a few
+  dozen cycles per vector; exact results are easier to match and more
+  accurate. Tables stay for the per-element functions (exp, sigmoid).
+
+### RMSNorm precision
+
+- **Problem**: the first version took the square root in Q16.16. For a small
+  rms (about 0.003) that leaves 8 significant bits; the op test failed.
+- **Choice**: normalize the mean square by an even shift before the square
+  root, so the root has 30 bits; undo the shift after.
+- **Result**: op error within 4 LSB at every scale tested; argmax agreement
+  97.0% -> 97.5%.
+
+### One activation scale per vector
+
+- **Problem**: is int8 accuracy good enough, and what limits it?
+- **Measured** (int8 rounding simulated in float, one point at a time,
+  4 prompts x 120 tokens; argmax agreement / logit error):
+
+  | Rounded to int8 | Agree | Error |
+  |---|---|---|
+  | weights | 98.9% | 1.95% |
+  | activations, per vector | 97.3% | 2.59% |
+  | activations, per 32 | 98.6% | 1.10% |
+  | KV cache | 99.3% | 0.46% |
+  | q per head | 99.5% | 0.26% |
+  | probabilities | 99.5% | 0.58% |
+  | all (the fixed model's formats) | 97.3% | 3.27% |
+  | all, activations per 32 | 98.4% | 2.40% |
+
+  The integer model: 97.0% / 3.43% (97.5% / 3.57% after the RMSNorm fix),
+  so the integer arithmetic adds almost nothing beyond the formats.
+- **Choice**: keep one scale per vector. Groups of 32 would put a multiply
+  per group into the NPU's adder tree for about 1 point, and weights would
+  then dominate. Text stays fluent; greedy runs eventually differ, as any
+  change of arithmetic does.
+
+### Golden values
+
+- **Choice**: tests pin the fixed model's tokens and a hash of every logit,
+  for the small model (random 32-token prompt) and stories15M. A change to
+  any op changes the hash; the hardware must reproduce it.
+- The small model alone repeats one token after a few steps, so its golden
+  run uses a random prompt to cover varied inputs.
