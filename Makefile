@@ -218,7 +218,7 @@ soc-test: $(SIM_BIN) $(SOC_TESTS:%=$(BUILD)/sw/%.hex) $(SOC_IMG)
 	done; exit $$fail
 
 # ---------------------------------------------------------------------------
-# The model program (sw/llm): CPU only for now
+# The model program (sw/llm): CPU only, LLM_NPU=1, LLM_VPU=1 (NPU and VPU)
 # ---------------------------------------------------------------------------
 LLM_MODEL  ?= small
 LLM_STEPS  ?= 8

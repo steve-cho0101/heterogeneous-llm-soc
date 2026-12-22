@@ -1,14 +1,37 @@
 # Heterogeneous LLM SoC
 
-A RISC-V SoC that runs a small language model: a 2-wide out-of-order core
+A RISC-V SoC that runs a language model: a 2-wide out-of-order core
 ([core/](core), from
-[2-Wide-Superscalar-Out-of-Order-RISC-V-Core](https://github.com/steve-cho0101/2-Wide-Superscalar-Out-of-Order-RISC-V-Core))
-controls an NPU for matrix multiplies and a VPU for element-wise math, all
-in int8 and fixed point. Simulated first, then run on an AWS F2 FPGA.
+[2-Wide-Superscalar-Out-of-Order-RISC-V-Core](https://github.com/steve-cho0101/2-Wide-Superscalar-Out-of-Order-RISC-V-Core),
+used unchanged) controls an NPU for matrix-vector products and a VPU for
+element-wise math, all in int8 and fixed point. It runs llama2.c's
+stories15M (6 layers, dim 288, vocab 32000) in cycle-accurate simulation
+(Verilator), bit-exact against a Python reference of the same fixed-point
+model.
 
-Design: [docs/spec.md](docs/spec.md). Decisions: [docs/design-log.md](docs/design-log.md).
+**318K cycles per token, 311x the core alone**, with the NPU streaming
+weights for 88% of that time.
+
+```
+prompt "Once upon a time" -> "Once upon a time, there was a"
+```
+
+## Design
 
 ![Block diagram of the SoC](docs/soc-diagram.svg)
+
+The core sends commands as stores to MMIO; each unit has a command queue
+and a DONE counter. A command can wait for another unit's DONE count, so the
+NPU and VPU chain a whole token on their own; the CPU waits only for the
+next token (argmax on the VPU).
+
+| Block | What |
+|---|---|
+| Core | RV32IM, 2-wide out of order; 4 KiB I- and D-cache for the first 64 KiB, the rest uncached and shared with the units |
+| NPU | 4 x 16 int8 PEs, output stationary, split-K matvec: 64 MACs per cycle, matching the 64 B/cycle memory port; per-row and per-vector rescale to Q16.16 |
+| VPU | 16 int32 lanes, 4 KiB operand buffers, sequential divide and square root: dequant, rmsnorm, quantize, RoPE, softmax, SiLU, add, argmax |
+| Copy engine | DMA, 64 B per beat |
+| Interconnect | 512-bit AXI, 6 masters; memory model with latency, jitter and a request queue |
 
 <details>
 <summary>NPU and VPU</summary>
@@ -19,76 +42,119 @@ Design: [docs/spec.md](docs/spec.md). Decisions: [docs/design-log.md](docs/desig
 
 </details>
 
-## Getting the code
+Details: [docs/spec.md](docs/spec.md). Decisions and what each step found:
+[docs/design-log.md](docs/design-log.md).
+
+## Results
+
+Cycles per token, memory latency 30, 8 positions, without the logit hash
+(a check, not the model). From `make results` ([docs/results.md](docs/results.md)).
+
+| Model | CPU only | CPU + NPU | CPU + NPU + VPU | Speedup |
+|---|---:|---:|---:|---:|
+| stories15M | 99.0M | 3.56M | **318K** | 311x |
+| small (random, 2 layers) | 1.21M | 308K | 13.3K | 91x |
+
+Where a stories15M token goes (CPU + NPU + VPU):
+
+| | Cycles | |
+|---|---:|---|
+| NPU | 280.7K | 270K beats read: the port is 96% busy while it runs |
+| VPU | 36.7K | load 13.3K, divide 7.8K, write acks 6.5K, passes 5.3K, stores 3.4K |
+| CPU only | 0.8K | issuing commands, reading the token |
+| Floor | 261K | weight bytes / 64 B per cycle; 237K without row padding |
+
+- The NPU alone takes the matvecs (28x); the CPU then spends 3.3M cycles per
+  token on quantize, SiLU, norms and softmax. The VPU takes those.
+- The units never run at the same time: within a token the work is mostly
+  a serial chain. Of the 57K above the floor, 37K is the VPU and 20K is the
+  NPU's own overhead (x, scales, KV cache, pipeline fill).
+
+## Interfacing with an out-of-order core
+
+The core was not changed, so the interface works around how it behaves.
+Most rules came from a failure; the ordering tests fail without them.
+
+| Core behavior | Rule |
+|---|---|
+| Loads issue past branches; FENCE is a no-op | Read results through an address that depends on the DONE value (`soc_after`) |
+| The LSQ sends committed stores only when no load is ready | Poll loads chained by address, one in flight; otherwise the doorbell never leaves |
+| Stores forward to younger loads of any address | Never read back a register just written |
+| Stores leave only after commit | Commands are stores, so never speculative |
+| Uncached writes are posted | An MMIO write waits for every earlier write's acknowledgement |
+
+## Verification
+
+- **Reference**: a Python fixed-point model (`ref/`) whose integer ops are
+  the hardware contract. Its float version matches llama2.c's `run.c`; fixed
+  point agrees with float on 97.5% of next-token argmaxes.
+- **C model**: the same ops in C, bit-exact with Python natively and on the
+  SoC.
+- **Units**: self-checking programs on the SoC: MMIO, ordering rules, copy
+  engine, NPU (10 shapes, queued commands, waits, a bad command), VPU (127
+  commands, all 9 ops against the C ops).
+- **End to end**: tokens and a hash of every logit equal the reference in
+  all three configurations, with memory latency 1 to 100, jitter, slow
+  writes, a 1-wide core and slow MMIO.
+- **Core**: its test programs and random programs through the SoC, commit
+  trace compared with a reference ISS.
+
+## Not done
+
+- **FPGA (AWS F2)**: planned in the spec (one clock, `sh_ddr`, a host
+  program), not built. The VPU's byte-addressed buffers would need reworking
+  for block RAM, and the clock and real DDR bandwidth are unknown, so all
+  results are in cycles.
+- **Row padding**: weight rows are padded to 64 bytes (288 -> 320), 9% of
+  the weight traffic; removing it needs the NPU to realign rows.
+- **Overlap**: finer waits could run RoPE and attention on the VPU while the
+  NPU streams the next matrix.
+- **Matmul mode** (prompt processing with weight reuse): the prompt goes one
+  token at a time, as in llama2.c.
+
+## Layout
 
 ```
-git clone --recursive <this repo>
-# or, after a plain clone:
-git submodule update --init
-```
-
-## Status
-
-- Step 1 done: the core runs its test programs behind AXI bridges and a
-  memory model, matching the reference model.
-- Step 2 done: Python reference of the fixed-point model (`ref/`), checked
-  against llama2.c; 97.5% argmax agreement with the float model.
-- Step 3 done: the model in C on the core, CPU only (`sw/llm/`), matching
-  the reference bit for bit: 99.8M cycles per token for stories15M
-  (1.23M for the small model), at 30-cycle memory latency.
-- Step 4 done: MMIO block, uncached address decode, command queues and a
-  copy engine (DMA); every ordering rule has a test that fails without it.
-- Step 5 done: the NPU (split-K matvec on a systolic array, with its own
-  DMA). stories15M: 100M -> 5.1M cycles per token, matching the reference.
-- Step 6 done: the VPU (element-wise ops, softmax, norms, quantize, argmax).
-  stories15M with NPU and VPU: 335K cycles per token (98.9M CPU only),
-  matching the reference.
-- Step 7: measured where a token's cycles go; the NPU reads its vector
-  scale from memory (the CPU waits only for the token) and the VPU's
-  divider is shorter. stories15M: 318K cycles per token, 311x CPU only;
-  `make results` writes [docs/results.md](docs/results.md).
-
-```
-rtl/        soc_top, D-side router, AXI bridges, arbiter, uncached decode,
-            MMIO block, command queue, copy engine, NPU, VPU
-tb/         testbench, AXI memory model
-sw/tests/   test programs compared with the reference model (plus core/sw/tests)
-sw/soc_tests/  self-checking tests of MMIO and the ordering rules
-sw/common/  soc.h: MMIO addresses, commands, the wait routine
-sw/llm/     the model program: fixed-point ops and forward pass in C
-scripts/    reference model with the SoC's memory, random-test runner, download
-ref/        Python reference: float model, fixed-point model, integer ops
-tests/      tests of the Python reference
+rtl/           soc_top, D-side router, AXI bridges, arbiter, uncached decode,
+               MMIO block, command queue, copy engine, NPU, VPU
+tb/            testbench (counters, console), AXI memory model
+sw/llm/        the model in C: fixed-point ops, forward pass (CPU, NPU, NPU + VPU builds)
+sw/common/     soc.h: MMIO addresses, commands, ordering helpers
+sw/soc_tests/  self-checking tests of MMIO, ordering, copy engine, NPU, VPU
+sw/tests/      programs compared with the reference ISS (plus core/sw/tests)
+ref/           Python reference: float model, fixed-point model, ops, image export
+tests/         tests of the reference and the C ops
+scripts/       ISS with the SoC's memory map, run report, results table, downloads
+docs/          spec, design log, results, block diagrams
 ```
 
 ## Running
 
-Requires Verilator 5, a RISC-V GCC (`riscv64-unknown-elf-gcc`) and Python 3.
+Requires Verilator 5, a RISC-V GCC (`riscv64-unknown-elf-gcc`), Python 3
+with numpy and pytest.
 
 ```sh
-make lint                       # lint the SoC RTL
-make check TEST=uncached        # run a program, compare with the reference model
-make test                       # every program
-make test JITTER=40 WR_DELAY=100   # random memory latency, slow writes
-make random N=100               # random programs (data cached)
-make urandom N=100              # random programs (data uncached)
-make sim TEST=stream TRACE=0    # no commit trace, for long runs
-make soc-test                   # MMIO, copy engine, ordering rules, NPU, VPU
-make soc-test MMIO_LAT=60       # slow MMIO reads: shows stale reads without the dependency
+git clone --recursive https://github.com/steve-cho0101/heterogeneous-llm-soc
+make models                     # download stories15M and its tokenizer (not committed)
 
-make models                     # download stories15M (models/, not committed)
+make llm-sim LLM_VPU=1 LLM_MODEL=stories15M MAX_CYCLES=20000000   # NPU + VPU, ~3 min
+make llm-sim LLM_NPU=1 LLM_MODEL=stories15M MAX_CYCLES=60000000   # NPU only
+make llm-sim LLM_MODEL=stories15M LLM_STEPS=2 MAX_CYCLES=600000000   # CPU only
+make llm-sim LLM_NPU=1 LLM_PROF=1 ...   # NPU build, CPU time per kind of op
+make results                    # all three configurations, both models (~20 min)
+
+make soc-test                   # MMIO, copy engine, ordering rules, NPU, VPU
+make soc-test MMIO_LAT=60       # slow MMIO reads: stale reads without the dependency
+make test                       # the core's programs, commit trace vs the reference
+make random N=100               # random programs (data cached)
+make urandom N=100              # ... data uncached
+make lint
+
 make ref-test                   # reference: op tests, golden tokens
 make ref-float-check            # float reference vs llama2.c run.c
 make ref-compare                # fixed point vs float
-python3 -m ref.run --mode fixed --prompt "Once upon a time"
-
 make llm-host                   # the C model natively, vs the reference
-make llm-sim MAX_CYCLES=20000000   # ... on the SoC: output check, cycles per token
-make llm-sim LLM_MODEL=stories15M LLM_STEPS=2 MAX_CYCLES=600000000
-make llm-sim LLM_NPU=1 LLM_MODEL=stories15M LLM_STEPS=8 MAX_CYCLES=600000000   # matvecs on the NPU
-make llm-sim LLM_VPU=1 LLM_MODEL=stories15M LLM_STEPS=8 MAX_CYCLES=600000000   # NPU and VPU
-make llm-sim LLM_NPU=1 LLM_PROF=1 ...   # NPU build, CPU time per kind of op
-make results                    # all three configurations, both models -> docs/results.md (~20 min)
 ```
 
-The reference also needs numpy and pytest.
+Memory model: `MEM_LATENCY=30`, `JITTER=`, `WR_DELAY=`, `MEM_QUEUE=64`;
+core: `WIDTH=`, `PRED=`, `MSHRS=`; `MMIO_LAT=`.

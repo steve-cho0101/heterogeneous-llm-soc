@@ -259,9 +259,9 @@ Decisions as they were made: problem, options, choice, result.
 - **Problem**: rows of 288 bytes and K heads of 48 bytes are not beat
   aligned.
 - **Options**: realign unaligned rows in hardware; pad in memory.
-- **Choice**: pad. A 288-byte row takes 5 beats either way, so padding
-  costs no bandwidth; a 48-byte head row padded to 64 takes 1 beat instead
-  of 1-2. The image pads weight rows (format LLM2); the K cache is
+- **Choice**: pad. Read row by row, a 288-byte row takes 5 beats either
+  way; a 48-byte head row padded to 64 takes 1 beat instead of 1-2. (Packing
+  rows back to back would save 9% of weight beats: step 7.) The image pads weight rows (format LLM2); the K cache is
   [layer][head][pos][64]; KV scales are [layer][head][pos] (stride 1). The
   NPU ignores bytes past `cols`, so pad contents don't matter.
 
@@ -412,7 +412,8 @@ Decisions as they were made: problem, options, choice, result.
 
 ### Not done
 
-- Row padding (24K beats, 7%): needs the NPU to realign weight rows.
+- Row padding (24K beats, 9% of weight beats): needs the NPU to realign
+  weight rows.
 - Overlapping the units: both busy is 0. The chain within a token is mostly
   serial; per-head attention and RoPE could overlap the NPU with finer wait
   counts. The VPU (36.7K) is the rest of the gap.
@@ -430,3 +431,10 @@ Decisions as they were made: problem, options, choice, result.
   336K -> 308K) with no change to its work: data moved 188 bytes as the
   code grew, D-cache misses 1002 -> 338 on the small model. A layout
   effect, not fully explained; not a design result.
+
+## Step 9: write-up
+
+- The README is the write-up: design, results with the time breakdown, the
+  ordering rules the out-of-order core needs, verification, what's not done.
+- Step 8 (F2) skipped for now: results stay in cycles. The spec keeps the
+  FPGA plan, marked not done.

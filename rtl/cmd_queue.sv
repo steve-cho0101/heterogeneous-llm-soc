@@ -1,6 +1,6 @@
 // cmd_queue.sv
-// The front of every unit (copy engine now; NPU and VPU later): its MMIO
-// registers, a command FIFO and the completion counter.
+// The front of every unit (copy engine, NPU, VPU): its MMIO registers, a
+// command FIFO and the completion counter.
 //
 //   CMD (write)    pushes one word; a write to a full FIFO waits (ready low)
 //   DONE (read)    commands the engine has finished, after its writes were

@@ -13,7 +13,8 @@
 // Built with LLM_NPU, the matvecs run on the NPU (rtl/npu.sv). The CPU reads
 // an NPU result only through D(p): its address depends on the DONE count
 // the wait returned (sw/common/soc.h). Without LLM_NPU the small vectors are
-// in .bss (cached) and op_matvec does the work: the CPU-only baseline.
+// in .bss (cached) and op_matvec does the work: the CPU-only baseline. With
+// LLM_VPU as well, the element-wise ops run on the VPU too.
 
 #include "llm.h"
 #include "ops.h"

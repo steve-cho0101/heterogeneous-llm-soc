@@ -1,12 +1,12 @@
 // soc_pkg.sv
-// SoC-level types: the AXI4 bus between the core's bridges (and later the NPU
-// and VPU) and memory.
+// SoC-level types: the AXI4 bus between the masters (the core's bridges, the
+// copy engine, NPU and VPU) and memory.
 //
 // Simplifications, true of every master and slave in this SoC:
 //   - one AXI type for all ports, 512-bit data (the F2 DDR port's width)
 //   - masters put their own id in the low MID_W bits; the arbiter puts the
 //     master's index above them
-//   - single-beat transfers (len = 0) so far; a narrow transfer uses the byte
+//   - single-beat transfers (len = 0); a narrow transfer uses the byte
 //     lanes of its address, as AXI requires
 //   - AW and W are presented together and accepted together (aw_ready ==
 //     w_ready): a write is one handshake

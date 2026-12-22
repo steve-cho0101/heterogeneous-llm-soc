@@ -3,7 +3,7 @@
 A heterogeneous SoC: the 2-wide out-of-order RISC-V core (in `core/`, a git
 submodule) runs the program, an NPU does the matrix multiplies, and a VPU
 does the element-wise math, together running a small LLM. Built and verified
-in simulation first, then run briefly on an AWS F2 FPGA.
+in simulation; an AWS F2 run is planned (step 8).
 
 ## Goals
 
@@ -11,7 +11,7 @@ in simulation first, then run briefly on an AWS F2 FPGA.
 - Bit-exact against a Python reference of the same fixed-point model
 - Measure cycles per token: CPU only, CPU + NPU, CPU + NPU + VPU
 - Leave the core unchanged: everything new sits outside `core/`
-- Run once on AWS F2 and record tokens per second
+- Run once on AWS F2 and record tokens per second (not done: step 8)
 
 Not goals: training, floating point, batch serving, an OS, a long FPGA
 campaign (F2 time is paid by the hour).
@@ -118,25 +118,17 @@ results say so.
 
 ![Block diagram of the NPU](npu-diagram.svg)
 
-A 16 x 16 systolic array of int8 multipliers with int32 accumulators
-(output-stationary), with a DMA that streams operands from memory.
+A systolic array of int8 multipliers with int32 accumulators
+(output-stationary), with a DMA that streams operands from memory. Planned
+as 16 x 16 for an optional matmul mode; built as 4 x 16, all that split-K
+matvec uses (matmul mode not built).
 
-Text generation multiplies a matrix by one vector per token, and each
-weight byte is used once: a matvec is limited by memory bandwidth, one byte
-per MAC. The NPU's weight port is 512 bits (64 B per cycle, the width of the
-F2 DDR port), so a matvec runs at most 64 MACs per cycle whatever the array
-size.
-
-| Mode | Use | How | MACs per cycle |
-|---|---|---|---|
-| Split-K matvec | generation (one token) | 4 array rows each take 1/4 of the input length, 16 outputs at a time; an adder tree sums the 4 partial results | 64 (memory bound) |
-| Matmul (optional, built last) | prompt processing (many tokens) | standard: rows are tokens; weights reused across tokens | up to 256 |
-
-At 64 MACs per cycle a token takes about 240K cycles of matvec (144K of them
-the classifier), against about 15M multiply-adds of software on the CPU
-(measured in step 5: the NPU is busy 280K cycles per stories15M token). The
-prompt can be processed one token at a time with matvec, as llama2.c does,
-so matmul mode is only a speedup.
+Generating a token multiplies each matrix by one vector, so each weight
+byte is used once: one byte per MAC. The memory port is 64 B per cycle (the
+F2 DDR port's width), so a matvec runs at most 64 MACs per cycle whatever
+the array size: 4 x 16 PEs. A stories15M token is 261K weight beats (the
+NPU is busy 281K cycles). Matmul mode would only speed up the prompt, which
+runs one token at a time, as in llama2.c.
 
 Split-K as built (`rtl/npu.sv`): a group is 16 output rows; each step loads
 one 64-byte weight beat (one row, one tile of 64 inputs) into that row's
@@ -149,10 +141,10 @@ pipeline. Rows past the end are zero steps (no read).
 Command MATVEC (opcode 1): `w, w_stride, rows, cols, x, rm, re, s_stride,
 vm, ve, y`. `w`, `w_stride`, `x`, `y` are multiples of 64; `cols` ≤ 1024;
 row scales per row (`s_stride` 1, 64-byte aligned) or one for all
-(`s_stride` 0). `vm`, `ve` are the vector scale's addresses (word aligned):
-the NPU reads it, so a VPU quantize can supply it. Bytes past `cols` in `w` and `x` are ignored, rows past
-`rows` in y's last beat are not written. So the image pads weight rows to
-64 bytes, and the K cache pads each head's row to 64 bytes. Results are
+(`s_stride` 0). `vm`, `ve` are the vector scale's addresses (word
+aligned), so a VPU quantize can supply it. Bytes past `cols` in `w` and `x`
+are ignored; rows past `rows` in y's last beat are not written. The image
+pads weight rows and the K cache's head rows to 64 bytes. Results are
 int32 Q16.16 (`matvec` in the reference): quantizing needs the whole
 vector's maximum, so it is a VPU step.
 
@@ -241,19 +233,15 @@ designed to be safe without changing the core:
   commands. The CPU waits until the count reaches the number it issued. A
   load that runs early just reads an old count and the loop reads again.
   (A done flag could be read before the command even started.)
-- **Commands are queued.** Each unit has a command queue; a store to a full
-  queue waits. Each command has a "wait until the other unit's count
-  reaches N" field, so the CPU queues a whole layer of NPU and VPU commands
-  and polls once, instead of paying a round trip per command (about 400
-  commands per token; estimate, measured in step 7).
+- **Commands are queued.** A store to a full queue waits. Each command can
+  wait for another unit's count, so the units chain a whole token and the
+  CPU polls once per token.
 - **Results are read after the count, by address dependency.** The core
   sends a load as soon as its address is known, even past an unresolved
-  branch, and `FENCE` is a no-op, so a result load after the poll loop could
-  run before the final count returns (legal under RVWMO). The wait routine
-  (inline asm) returns `count - target`, always 0, and the caller adds it to
-  the result pointer: the result load cannot issue until the count is back.
-  Measured (copy engine, slow MMIO reads): 60 of 64 results read without
-  the dependency were stale; none with it.
+  branch, and `FENCE` is a no-op, so a result load could run before the
+  final count returns (legal under RVWMO). The wait routine returns a zero
+  computed from the count, added to the result pointer. Measured (slow MMIO
+  reads): 60 of 64 results stale without it, none with it.
 - **Poll loads are chained the same way.** The core sends a committed store
   only when no load is ready to issue (or its store queue is full). Once the
   predictor learns a spin loop, poll loads keep coming and the doorbell
@@ -291,6 +279,8 @@ The core is used as is, from the submodule:
 
 ## FPGA (AWS F2)
 
+Planned, not built (step 8). Results are in cycles.
+
 - **Device**: AMD Virtex UltraScale+ VU47P, with 64 GiB DDR4 and 16 GiB HBM
   per FPGA.
 - **Memory**: DDR4 through the shell's `sh_ddr` (512-bit AXI4). No HBM: its
@@ -310,20 +300,24 @@ The core is used as is, from the submodule:
 
 ## Verification
 
-1. **Python reference**: the fixed-point model, layer by layer, with every
-   intermediate vector saved.
-2. **Unit testbenches**: the NPU and VPU, each against the reference's
-   operations, with random sizes, strides and values.
-3. **Interconnect tests**: ordering rules above (write then doorbell; count
-   polled early; result read without the address dependency must fail;
-   uncached store then load to the same address).
-4. **Small model in simulation**: a 2-layer, width-64 model with random
-   weights, end to end, compared vector by vector with the reference.
-5. **stories15M in simulation**: a few tokens, compared token by token
-   (one token for the CPU-only baseline).
-6. **FPGA**: the same prompt, compared with simulation.
-7. **The core's own tests** still pass through the new SoC (memory map,
-   bridges).
+As built:
+
+1. **Python reference**: the fixed-point model; its ops (`ref/fixed_ops.py`)
+   are the contract, with golden hashes in `tests/`. The C ops match them
+   natively (ctypes tests).
+2. **Unit tests on the SoC** (`sw/soc_tests/`, `make soc-test`): MMIO,
+   ordering rules, copy engine, NPU (10 shapes, queued, waits, bad command),
+   VPU (127 commands against the C ops). Self-checking programs, not
+   separate testbenches: they exercise the real command path.
+3. **Ordering**: a result read without the address dependency goes stale
+   with slow MMIO (`order` test); the other rules came from failures.
+4. **Small model** (2 layers, random weights) and **stories15M** (8
+   tokens) end to end: tokens and a hash of every logit equal the
+   reference, in all three configurations, under latency 1 to 100, jitter,
+   slow writes, a 1-wide core, slow MMIO.
+5. **The core's own tests** and random programs through the SoC, commit
+   trace against the ISS.
+6. **FPGA**: not done.
 
 ## Build steps
 
@@ -343,22 +337,16 @@ The core is used as is, from the submodule:
 7. Full system in simulation: small model bit-exact, then stories15M; cycles
    per token for the three configurations (done: `make results`,
    `docs/results.md`)
-8. AWS F2: core clock in Vivado, shell wrapper (XSIM), host program, build
-   on a non-F2 instance, run, tokens per second
-9. Results and write-up
+8. AWS F2 (not done): core clock in Vivado, shell wrapper (XSIM), host
+   program, build on a non-F2 instance, run, tokens per second
+9. Results and write-up (done: README, `docs/results.md`)
 
 ## Open questions
 
+For the FPGA (step 8, not done):
+
 - **SoC clock**: the core's critical path is long (150 gate levels in
   Yosys); its FPGA clock is unknown until Vivado reports it.
-- **DDR bandwidth**: 64 B per cycle is the port's width; what DDR4 actually
-  sustains at the SoC clock is measured in step 8. One beat per cycle needs
-  about latency-many reads in flight: the memory model takes 64
-  (`MEM_QUEUE`); with 16 the NPU got half the bandwidth (step 5). How many
-  the F2 DDR path accepts is to be measured.
-- **Simulation speed**: the core alone runs about 0.9M cycles/s in Verilator
-  with caches (measured), and its commit trace is about 60 bytes per cycle.
-  A stories15M token is about 240K NPU cycles plus CPU work; a CPU-only token
-  is about 75M+ cycles (an int8 dot product takes about 10 instructions per
-  MAC), minutes per token. Long runs turn the trace off and use the small
-  model.
+- **DDR bandwidth**: one beat per cycle needs about latency-many reads in
+  flight. The memory model takes 64 (`MEM_QUEUE`); with 16 the NPU got half
+  the bandwidth (step 5). What the F2 DDR path sustains is unknown.

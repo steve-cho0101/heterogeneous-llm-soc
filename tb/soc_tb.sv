@@ -12,8 +12,9 @@
 //   +CONSOLE=<file>     console bytes (MMIO CONSOLE) go here (default: stdout)
 //   +WAVE               dump waves to wave.vcd
 //
-// A store to the MMIO MARK register prints "MARK <value> <cycle>" (timing of
-// the program's phases).
+// A store to the MMIO MARK register prints "MARK <value> <cycle> <counters>"
+// (unit busy, idle and NPU read beats so far); the end prints VPU busy
+// cycles by opcode and phase ("VPROF").
 
 module soc_tb
   import core_pkg::*;
