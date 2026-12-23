@@ -30,37 +30,24 @@ Decisions as they were made: problem, options, choice, result.
 
 ### Memory model
 
-- **Choice**: `tb/axi_mem.sv` is sparse (any address), one R and one B per
-  cycle, latency `MEM_LATENCY` + random `0..JITTER`, writes `WR_DELAY`
-  later still (DDR controllers serve reads ahead of buffered writes). A write
-  takes effect when its B goes out and a read takes its data when its R goes
-  out, so an ordering bug reads stale data instead of passing by luck.
+- **Choice**: `tb/axi_mem.sv`: sparse, latency `MEM_LATENCY` + random
+  `0..JITTER`, writes `WR_DELAY` later still. Writes take effect at their B,
+  reads take data at their R, so an ordering bug reads stale data instead of
+  passing by luck.
 - **Result**: with jitter alone, the D-cache hold could be removed without any
   test failing; `WR_DELAY` was needed to expose it.
 
-### Answer merge
-
-- **Problem**: the core's response port has no ready; D-cache and uncached
-  answers can arrive in the same cycle.
-- **Choice**: D-cache answers pass straight through; uncached answers wait in
-  an 8-entry queue (8 = load-queue slots, the most reads outstanding, so it
-  cannot overflow). Costs uncached loads one cycle.
-
 ### Reference model
 
-- **Problem**: `core/scripts/iss.py` models only 64 KiB.
-- **Choice**: `scripts/iss_soc.py` subclasses it with a sparse memory above
-  64 KiB, matching `axi_mem`. The core stays unchanged.
+- `scripts/iss_soc.py` extends the core's ISS (64 KiB only) with a sparse
+  memory above 64 KiB, matching `axi_mem`.
 
 ### Tests that test what they claim
 
 - The first `evict` test never reached the cache: its reloads were forwarded
-  from the store queue. Fixed by writing every line first, so the stores
-  drain before the evicting loads.
-- A stale simulator binary briefly made a passing design look failing: make
-  3.81 (macOS) compares whole-second timestamps, and a file restored in the
-  same second as a build was not rebuilt. The sim directory name now includes
-  a hash of the RTL contents.
+  from the store queue. Fixed by writing every line first.
+- make 3.81 compares whole-second timestamps, so a stale simulator once made
+  a passing design fail; the sim directory name now hashes the RTL.
 
 ## Step 2: Python reference
 
@@ -129,11 +116,9 @@ Decisions as they were made: problem, options, choice, result.
 
 ### Golden values
 
-- **Choice**: tests pin the fixed model's tokens and a hash of every logit,
-  for the small model (random 32-token prompt) and stories15M. A change to
-  any op changes the hash; the hardware must reproduce it.
-- The small model alone repeats one token after a few steps, so its golden
-  run uses a random prompt to cover varied inputs.
+- Tests pin the fixed model's tokens and a hash of every logit (small model
+  with a random 32-token prompt, since it repeats one token otherwise; and
+  stories15M). The hardware must reproduce the hash.
 
 ## Step 3: CPU-only inference in C
 
@@ -157,12 +142,6 @@ Decisions as they were made: problem, options, choice, result.
 - **Result**: C matched Python on the first native run, and the SoC matched
   on its first run.
 
-### Console and timing before MMIO
-
-- **Choice**: until the MMIO block (step 4), the testbench watches AXI
-  writes: `0x2000_0000` prints a byte, `0x2000_0004` prints a marker with
-  the cycle count. The core has no cycle CSR; markers time each position.
-
 ### Baseline: limited by uncached weight loads
 
 - **Measured** (small model, 8 positions, cycles per token):
@@ -178,9 +157,8 @@ Decisions as they were made: problem, options, choice, result.
   in flight: memory latency, not instructions, sets the speed beyond a few
   cycles of latency. Weights cannot be cached (64 KiB cacheable, step 1).
 - **stories15M** (2 positions, latency 30): 99.8M cycles per token, IPC
-  0.94, 6.6 cycles per MAC (longer rows than the small model's). About
-  200M cycles in 2 minutes of simulation. At 100 MHz that would be about
-  1 token per second: the number the NPU and VPU are measured against.
+  0.94, 6.6 cycles per MAC: the baseline the NPU and VPU are measured
+  against.
 
 ## Step 4: MMIO, uncached decode, ordering rules
 
@@ -211,11 +189,10 @@ Decisions as they were made: problem, options, choice, result.
 | DONE only after the engine's writes are acknowledged | DONE when sent | both fail, 64/64 stale | pass |
 | Result read depends on the count | plain read after the loop | 60/64 stale (TAGE, MMIO_LAT 60) | 0/64 |
 
-- `copy` writes its source high to low, so the last write is the first beat
-  read: written low to high, it passed even without the write rule.
-- Stale reads without the dependency depend on timing: 60/64 with TAGE and
-  60-cycle MMIO reads, 32/64 at memory latency 1 with WIDTH=1, 0 with the
-  default 2-cycle MMIO reads. The dependent read was never stale.
+- `copy` writes high to low so the last write is the first beat read;
+  written low to high, it passed even without the write rule.
+- Stale reads depend on timing (60/64 with slow MMIO, 0 with the default);
+  the dependent read was never stale.
 
 ### Found: a spin loop can starve its own doorbell
 
@@ -259,11 +236,10 @@ Decisions as they were made: problem, options, choice, result.
 - **Problem**: rows of 288 bytes and K heads of 48 bytes are not beat
   aligned.
 - **Options**: realign unaligned rows in hardware; pad in memory.
-- **Choice**: pad. Read row by row, a 288-byte row takes 5 beats either
-  way; a 48-byte head row padded to 64 takes 1 beat instead of 1-2. (Packing
-  rows back to back would save 9% of weight beats: step 7.) The image pads weight rows (format LLM2); the K cache is
-  [layer][head][pos][64]; KV scales are [layer][head][pos] (stride 1). The
-  NPU ignores bytes past `cols`, so pad contents don't matter.
+- **Choice**: pad (image format LLM2). A 288-byte row takes 5 beats either
+  way; a 48-byte head row padded to 64 takes 1 beat instead of 1-2. The NPU
+  ignores bytes past `cols`. (Packing rows would save 9% of weight beats:
+  step 7.)
 
 ### Memory model queue
 
@@ -271,25 +247,17 @@ Decisions as they were made: problem, options, choice, result.
   every other cycle. `axi_mem` held 16 reads, and at latency 30 that caps a
   master at 16/30 beats per cycle.
 - **Choice**: `MEM_QUEUE` knob, default 64 (a pipelined DDR path). 288x288:
-  1565 busy cycles, 53 MACs per cycle (57.6 is the limit with 288-byte rows
-  in 320-byte beats). Whether F2's DDR path keeps that many reads in flight
-  is measured in step 8.
+  53 MACs per cycle (57.6 is the limit with padded rows). Whether F2's DDR
+  keeps that many reads in flight is unknown.
 
 ### Tests
 
-- `sw/soc_tests/npu.c`: 10 shapes (1x1, 16x64 +- 1, 288x288, 48x768,
-  5x1024, per-row and shared scales, saturation, garbage past `cols`, rows
-  past the end not written), 4 queued commands, x delivered by the copy
-  engine with the NPU waiting on it, a bad command. Reference: `op_matvec`
-  in C, bit-exact with Python (step 3). All pass at latency 1, 30 with
-  jitter and write delay, 100 with queue 16, WIDTH=1/PRED=0, MMIO_LAT=60.
-- **Found**: a bad command never completed (DONE stuck): it now walks
-  nothing and completes.
-- Rule removed: the NPU command not waiting on the copy engine fails the
-  test (once the copy is made slow enough to lose the race: a 1 KiB copy
-  always finished before the 13 command words were in).
-- Address dependency removed from the model program: the small model still
-  matched (timing); the rule stays, shown by `order` (60/64 stale).
+- `sw/soc_tests/npu.c`: 10 shapes (odd sizes, scales, saturation, garbage
+  past `cols`), queued commands, x from the copy engine, a bad command;
+  against `op_matvec` in C. Pass in five memory/core configurations.
+- **Found**: a bad command never completed (DONE stuck): it now completes.
+- Removing the NPU's wait on the copy engine fails the test (with a copy
+  slow enough to lose the race).
 
 ### Found: the default prompts were wrong
 
@@ -305,11 +273,9 @@ Decisions as they were made: problem, options, choice, result.
 | small (8 positions) | 1.24M | 356K | 5.3K (1.5%) |
 | stories15M (8 positions; CPU only: 2) | 100.0M | 5.14M | 280K (5.5%) |
 
-- stories15M: "Once upon a time, there was a", 19.5x faster than CPU only.
-- The logit hash (a check, 32000 uncached loads) is 1.34M of the 5.14M;
-  without it 3.80M, of which the NPU is busy 0.28M. The other 3.5M is the
-  CPU between commands (element-wise ops on uncached vectors, argmax,
-  command issue): not broken down yet; step 6 measures it.
+- stories15M: "Once upon a time, there was a", 19.5x CPU only. The logit
+  hash (a check) is 1.34M of the 5.14M; most of the rest is the CPU's
+  element-wise ops (step 6).
 
 ## Step 6: VPU
 
@@ -335,9 +301,8 @@ Decisions as they were made: problem, options, choice, result.
 - **Quantize with groups and strides**: one command does all heads of K
   (padded rows), V^T (one byte per row: strided byte writes) or q, with a
   scale pair per group written where the KV scale arrays expect it.
-- **Not done**: overlapping load, compute and store; the buffers are byte
-  arrays with 64 write ports, fine in Verilator, to be reworked for the FPGA
-  (step 8).
+- **Not done**: overlapping load, compute and store. (The buffers were byte
+  arrays with 64 ports: fixed in step 11.)
 
 ### Units order themselves (wait field)
 
@@ -365,9 +330,8 @@ Decisions as they were made: problem, options, choice, result.
 | small | 1.21M | 336K | 18.3K | 5.4K |
 | stories15M | 98.9M | 3.97M | 335K | 281K (84%) |
 
-- stories15M: 295x CPU only, 11.8x the NPU alone. The NPU is now 84% of a
-  token, close to the spec's estimate of about 240K cycles of matvec.
-- With the hash: 1.69M per token (hash 1.35M).
+- stories15M: 295x CPU only, 11.8x the NPU alone; the NPU is 84% of a
+  token.
 
 ## Step 7: full system, where the time goes
 
@@ -427,10 +391,8 @@ Decisions as they were made: problem, options, choice, result.
 
 - stories15M: 311x CPU only (step 6: 295x). Within 22% of the stored
   weight floor (261K beats), 34% of the unpadded one (237K).
-- The NPU-only build also got faster (stories15M 3.97M -> 3.56M, small
-  336K -> 308K) with no change to its work: data moved 188 bytes as the
-  code grew, D-cache misses 1002 -> 338 on the small model. A layout
-  effect, not fully explained; not a design result.
+- The NPU-only build got faster (3.97M -> 3.56M) with no change to its
+  work: a code-layout effect (D-cache misses), not a design result.
 
 ## Step 9: write-up
 
@@ -441,12 +403,11 @@ Decisions as they were made: problem, options, choice, result.
 
 ## Step 10: core changes for the interface
 
-- **Problem**: the core stayed unchanged, so the interface carried its
-  workarounds: a router splitting one data port and merging answers, an
-  MMIO-write rule in `word_axi`, result reads through an address that depends
-  on DONE (`soc_after`), and chained polls (`soc_wait`), since a spin loop
-  could keep its own doorbell in the store queue. The goal was simpler glue
-  and software, not speed (the CPU is 0.8K of 318K cycles per token).
+- **Problem**: with the core unchanged, the interface carried workarounds:
+  a router splitting its data port, an MMIO-write rule in `word_axi`, result
+  reads that depend on DONE (`soc_after`) and chained polls (`soc_wait`).
+  The goal was simpler glue and software, not speed (the CPU is 0.8K of
+  318K cycles per token).
 - **Options**: (a) keep the workarounds; (b) change the core: an uncached
   port, MMIO loads not speculative, a FENCE that waits for write
   acknowledgements; (c) as (b), but every uncached store waits for the last
@@ -460,11 +421,10 @@ Decisions as they were made: problem, options, choice, result.
     speculatively.
   - FENCE dispatches alone with the ROB empty, no store waiting and no
     uncached write unacknowledged.
-- **SoC side**: `dmem_router` deleted; `word_axi` keeps its read-after-write
-  rule and drops the MMIO-write rule. `soc.h`: `soc_dep` and `soc_after`
-  gone, `soc_wait` is a plain loop ending in a fence, `soc_fence()` before a
-  command that reads what the CPU wrote (soc.h 154 -> 137 lines; 14 `D()`
-  uses gone from `model.c`).
+- **SoC side**: `dmem_router` deleted; `word_axi` drops the MMIO-write
+  rule. `soc.h`: `soc_dep` and `soc_after` gone, `soc_wait` is a plain loop
+  ending in a fence, `soc_fence()` before a command that reads what the CPU
+  wrote.
 
 | Block | Before | After |
 |---|---|---|
@@ -497,11 +457,8 @@ Decisions as they were made: problem, options, choice, result.
 - NPU + VPU: unchanged. Speedup 311x -> 305x, because CPU only got faster.
 - CPU only: the binary is identical; the 2% is the router's hop on every
   uncached load (the weights are uncached).
-- NPU only: the fence before each matvec costs 1.1K cycles per token
-  (small: 336.4K with it, 335.3K with a `nop` in its place, same layout).
-  The rest is code layout: removing the fence instruction (a 4-byte shift)
-  gives 299.9K. This build moved 3.97M -> 3.56M on a layout change in step 7
-  too; shifting only the data (`.bss` padding) changes nothing.
+- NPU only: the fence before each matvec costs 1.1K cycles per token; the
+  rest of the change is code layout (as in step 7).
 
 ## Step 11: VPU buffers as SRAM, shared multipliers
 
@@ -550,14 +507,13 @@ Decisions as they were made: problem, options, choice, result.
 
 - The VPU is the largest block (core 205K, NPU 145K): the 16 lanes' 64-bit
   shifts, saturation and multipliers, not the buffers, which are SRAM.
-- The longest path is argmax: `best_ok` -> the 16-lane serial compare
-  (`amax_i`) -> the write FIFO. Not fixed: a tree or a register there.
+- The longest path was argmax's 16-lane serial compare: a tree in step 12.
 
 ### Tests
 
 | Check | Result |
 |---|---|
-| lint | 0 warnings (one waiver: slot-2 products read lower lanes' slot 2, assigned earlier in the loop) |
+| lint | 0 warnings |
 | soc-test (VPU: 127 commands, odd alignments), five configurations | pass |
 | small model, NPU and VPU builds, five configurations | outputs match |
 | stories15M, NPU + VPU | output matches |
@@ -580,11 +536,9 @@ Decisions as they were made: problem, options, choice, result.
 
 - **Problem**: all results were in cycles; the clock was unknown. Yosys
   gate levels (core 153, VPU 359) do not give a frequency.
-- **Choice**: OpenROAD-flow-scripts (Docker image, amd64 under Rosetta) on
-  Nangate45, the open 45 nm library: each block synthesized and timed; the
-  core placed and routed to GDS. `scripts/orfs/run.sh`, `scripts/orfs/sta.tcl`.
-  Typical corner; SRAMs as flip-flops (Nangate45 has only fixed-size
-  fake SRAM macros). Layout only for the core: the goal is the clock, not
+- **Choice**: OpenROAD-flow-scripts on Nangate45 (open 45 nm library;
+  `scripts/orfs/`): each block synthesized and timed, the core placed and
+  routed. Typical corner, SRAMs as flip-flops. The goal is the clock, not
   physical design.
 
 ### Before pipelining (synthesis, typical corner)
@@ -629,7 +583,6 @@ Decisions as they were made: problem, options, choice, result.
 | Standard cells | 0.456 mm² (die 1.14 mm²) |
 | Power | 70 mW (default activity) |
 | Checks | 0 routing DRC errors, 0 hold violations, 68 max-capacitance warnings |
-| Runtime | 76 minutes (synthesis 22) |
 
 - Layout cost about 4% (136 -> 131 MHz).
 
@@ -637,7 +590,7 @@ Decisions as they were made: problem, options, choice, result.
 
 | Check | Result |
 |---|---|
-| lint | 0 warnings (the slot-2 ordering waiver is gone) |
+| lint | 0 warnings |
 | soc-test, small model (VPU build), five configurations | pass, outputs match |
 | stories15M, NPU + VPU | output matches |
 
