@@ -574,6 +574,11 @@ Decisions as they were made: problem, options, choice, result.
 - ADD and MULSC reuse the product registers for their sum and shift.
 - The VPU's longest paths are now the SS sum, SiLU's x * sigmoid and
   NORM's second product (7.3 ns), level with the core.
+- Area caveat: `MAX_N 64` keeps synthesis short; its 28.5 Kbit of buffers
+  are flip-flops (about 0.13 mm²). Full size (`MAX_N 1024`, about 300 Kbit)
+  would be about 1.4 mm² as flip-flops; with SRAM macros the VPU would be
+  about 0.9 mm² (estimate). The NPU's 35 Kbit are flip-flops too (about
+  0.45 mm² with macros).
 
 ### Core place and route (CLOCK_PERIOD 7.5, 40% utilization)
 

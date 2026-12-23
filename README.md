@@ -73,14 +73,14 @@ Where a stories15M token goes (CPU + NPU + VPU):
 
 ## Clock and area (OpenROAD, Nangate45)
 
-Open 45 nm library, typical corner, `scripts/orfs/run.sh`. SRAMs counted
-as flip-flops.
+Open 45 nm library, typical corner, `scripts/orfs/run.sh`. Buffers are
+built from flip-flops (no SRAM macros), so the NPU and VPU areas are high.
 
 | Block | Area | Clock | |
 |---|---:|---:|---|
 | Core | 0.456 mm² | **131 MHz** | placed and routed (GDS); 136 MHz before layout |
-| NPU | 0.625 mm² | 290 MHz | synthesis |
-| VPU | 0.832 mm² | 137 MHz | synthesis; 66 MHz before pipelining |
+| NPU | 0.625 mm² | 290 MHz | synthesis; about 0.45 mm² with SRAM macros (estimate) |
+| VPU | 0.832 mm² | 137 MHz | synthesis with 64-element buffers (`MAX_N 64`); full size with SRAM macros about 0.9 mm² (estimate); 66 MHz before pipelining |
 
 - One clock, set by the core: **about 405 tokens per second** (131 MHz /
   322.6K cycles).
@@ -88,6 +88,8 @@ as flip-flops.
   every op's worst chain at once (two or three products per cycle for
   NORM and SiLU). Registering every product brought it level with the
   core for +0.6% cycles ([design log](docs/design-log.md), step 12).
+- Estimates: flip-flops at about 4.5 µm² per bit, 45 nm SRAM at about
+  0.5-1 µm² per bit. The buffers don't change the clock: the lanes set it.
 
 ## Interfacing with an out-of-order core
 
