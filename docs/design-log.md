@@ -502,3 +502,76 @@ Decisions as they were made: problem, options, choice, result.
   The rest is code layout: removing the fence instruction (a 4-byte shift)
   gives 299.9K. This build moved 3.97M -> 3.56M on a layout change in step 7
   too; shifting only the data (`.bss` padding) changes nothing.
+
+## Step 11: VPU buffers as SRAM, shared multipliers
+
+- **Problem**: the VPU could not be synthesized. Its four buffers were byte
+  arrays read and written at any byte by every lane in the same cycle (64
+  write ports, 64-160 read ports each), so Yosys built them from flip-flops
+  and muxes; at MAX_N 64 the front end took 40 minutes, FSM extraction then
+  ran 3 hours, and ABC did not finish in 15. It passed every simulation:
+  Verilator does not care about ports.
+- **Options**: (a) keep it, report "not synthesizable"; (b) SRAMs with one
+  read and one write port, 64-byte rows, and realignment where an access
+  is not row-aligned; (c) as (b), but banks of 32-bit words.
+- **Choice: (b).** Every access already moves 64 bytes per cycle; rows
+  match the AXI beat. `rtl/sram.sv`: one write port (byte enables), one
+  read port, data the cycle after.
+
+| Access | Before | Now |
+|---|---|---|
+| Load (DMA) | 64 byte writes at any offset | each beat rotated against the one before, one row written; a stream's last row the next cycle |
+| Pass | 16 lanes read any word, same cycle | one row read, computed the next cycle (pipelined, a row per cycle) |
+| LUT (exp, SiLU) | 32 reads at any word per cycle | `LUT_PORTS` (4) lookups per cycle: C has one copy per port, in even and odd rows, so words idx and idx + 1 are one read of each bank |
+| Quantize output | byte j of the group at any offset | byte i of the vector (byte enables); the store realigns by the group's start |
+| Store | 64 bytes at any row offset | one row read, written the next cycle |
+
+- **Shared multipliers**: with the buffers fixed, ABC still did not finish
+  in an hour: each op had its own 16 lanes of multipliers (161 multiplier
+  cells, 917K gates into ABC). Now each lane has two 33 x 33 multipliers
+  that every op shares (one op runs at a time); LUT port p borrows lanes p,
+  p + 4 and p + 8. 352K gates into ABC.
+- **Found along the way**:
+  - The 3-hour FSM extraction was `qb` (quantize bit length), not the
+    buffers: Yosys took it for a 65-state machine; `fsm_encoding = "none"`.
+  - ABC's default script (`fraig`, `scorr`: SAT sweeping) is very slow on
+    multipliers; the VPU's area pass uses `strash; dc2; map` (on the NPU:
+    8% more cells than the default, 157,625 vs 145,426).
+  - SOFTMAX did not check that its LUT fits a buffer (exp2_bits up to 16
+    would have wrapped); `cmd_ok` rejects it now.
+
+### Synthesis (MAX_N 64; `scripts/synth.py --only vpu`, about 15 minutes alone)
+
+| | Before | Now |
+|---|---|---|
+| Buffers | flip-flops and muxes | 28,544 SRAM bits, every array one read and one write port |
+| Cells | did not finish | 524K (light ABC script: about 480K comparable), 7K flip-flops |
+| Longest path | did not finish | 359 levels |
+
+- The VPU is the largest block (core 205K, NPU 145K): the 16 lanes' 64-bit
+  shifts, saturation and multipliers, not the buffers, which are SRAM.
+- The longest path is argmax: `best_ok` -> the 16-lane serial compare
+  (`amax_i`) -> the write FIFO. Not fixed: a tree or a register there.
+
+### Tests
+
+| Check | Result |
+|---|---|
+| lint | 0 warnings (one waiver: slot-2 products read lower lanes' slot 2, assigned earlier in the loop) |
+| soc-test (VPU: 127 commands, odd alignments), five configurations | pass |
+| small model, NPU and VPU builds, five configurations | outputs match |
+| stories15M, NPU + VPU | output matches |
+
+### Results (latency 30, cycles per token without the hash)
+
+| | Before | Now |
+|---|---|---|
+| stories15M, NPU + VPU | 318.3K | 320.7K |
+| VPU busy | 36.7K | 39.1K |
+| small, NPU + VPU | 13.4K | 13.8K |
+
+- SiLU's LUT pass: 5 cycles per row instead of 1 (4 lookups per cycle):
+  +1.2K. 16 ports would make it 2 cycles per row, with 16 copies of C.
+- The rest, +1.3K: a cycle per pass, store and load (the SRAM read, the
+  last row) and softmax's exp (also a LUT pass).
+- Sharing the multipliers changed no cycle count (same 320,669).

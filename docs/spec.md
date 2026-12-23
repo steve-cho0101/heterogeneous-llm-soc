@@ -158,7 +158,15 @@ vector's maximum, so it is a VPU step.
 unit (integer square root and division) for the one value per vector that
 needs it. Each command loads its operands into 4 KiB local buffers (any
 alignment), makes one or more passes over them, and writes the result
-(`rtl/vpu.sv`; vectors up to 1024 elements, argmax any length):
+(`rtl/vpu.sv`; vectors up to 1024 elements, argmax any length).
+
+- **Buffers**: SRAMs of 64-byte rows, one read and one write port each
+  (`rtl/sram.sv`). Loads rotate each beat against the one before; a pass
+  reads a row (16 lanes) per cycle and computes it the next.
+- **LUTs** (softmax exp, SiLU): 4 lookups per cycle; the LUT buffer has one
+  copy per lookup, in even and odd rows, so words idx and idx + 1 are one
+  read of each.
+- **Lanes**: two 33 x 33 multipliers each, shared by every op.
 
 | Op | Command | Arguments | Does |
 |---|---|---|---|
@@ -336,13 +344,16 @@ As built:
 9. Results and write-up (done: README, `docs/results.md`)
 10. Core changes for the interface: uncached port, MMIO loads at the ROB
     head, FENCE; router and dependency tricks removed (done)
+11. VPU buffers as single-port SRAMs, multipliers shared across ops: the
+    VPU synthesizes (done)
 
 ## Open questions
 
 For the FPGA (step 8, not done):
 
-- **SoC clock**: the core's critical path is long (150 gate levels in
-  Yosys); its FPGA clock is unknown until Vivado reports it.
+- **SoC clock**: the core's critical path is long (153 gate levels in
+  Yosys), the VPU's longer (359: argmax's serial compare); the FPGA clock
+  is unknown until Vivado reports it.
 - **DDR bandwidth**: one beat per cycle needs about latency-many reads in
   flight. The memory model takes 64 (`MEM_QUEUE`); with 16 the NPU got half
   the bandwidth (step 5). What the F2 DDR path sustains is unknown.

@@ -7,6 +7,16 @@
 // sequential scalar unit (64-bit divide, square root) for the one value per
 // vector or group that needs it, then writes the result.
 //
+// Buffers are SRAMs of 64-byte rows (rtl/sram.sv: one read port, one write
+// port, data the cycle after the read):
+//   - loads: each beat is rotated by the stream's alignment against the one
+//     before it and written as one row
+//   - passes: one row (16 lanes) read per cycle, computed the next
+//   - LUT passes (softmax exp, SiLU): LUT_PORTS lookups per cycle; C has one
+//     copy per port, each in two banks (even and odd rows), so words idx and
+//     idx + 1 come from one read of each bank
+//   - quantize writes byte i of O; its store realigns by the group's start
+//
 // Commands (words after header and wait count):
 //   1 DEQUANT  q, n, m, e, y              y[i] = sat32(rs(q[i] * m, e - 16)), q int8
 //   2 RMSNORM  x, w, n, y, eps
@@ -20,13 +30,14 @@
 //   9 ARGMAX   x, n, y                    y: the index of the first largest (one word)
 // Limits: n <= MAX_N (ARGMAX: any n); vector outputs y 64-byte aligned;
 // QUANTIZE with q_es = 1: q and q_gs multiples of 64; ROPE: hs a multiple
-// of 16. Bad commands set STATUS bit 0 and still complete.
+// of 16; LUTs fit a buffer. Bad commands set STATUS bit 0 and still complete.
 
 module vpu
   import soc_pkg::*;
 #(
-  parameter int MAX_N    = 1024,        // elements per vector (int32)
-  parameter int RD_DEPTH = 64           // reads in flight
+  parameter int MAX_N     = 1024,       // elements per vector (int32); a multiple of 32
+  parameter int RD_DEPTH  = 64,         // reads in flight
+  parameter int LUT_PORTS = 4           // LUT lookups per cycle: 1, 2 or 4
 )(
   input  logic        clk,
   input  logic        rst,
@@ -42,7 +53,12 @@ module vpu
 
   localparam int L     = 16;                       // lanes
   localparam int NBUF  = 4 * MAX_N + 128;          // bytes per buffer: a vector, or the 1025-word LUT
-  localparam int BW    = $clog2(NBUF);
+  localparam int NR    = NBUF / 64;                // rows per buffer
+  localparam int RW    = $clog2(NR);
+  localparam int NRH   = (NR + 1) / 2;             // rows per C bank
+  localparam int CW    = $clog2(NRH);
+  localparam int LP    = LUT_PORTS;
+  localparam int LG    = L / LP;                   // LUT passes: lane groups per row
   localparam int RDW   = $clog2(RD_DEPTH);
   localparam int WFD   = 8;                        // write FIFO entries
 
@@ -86,7 +102,8 @@ module vpu
                           c[8][1:0] == 0 && c[9][1:0] == 0 && c[10][1:0] == 0;
       OP_ROPE:     return c[5] != 0 && c[5] <= MAX_N && c[5][0] == 0 && c[6] != 0 && c[6][3:0] == 0 &&
                           c[6] <= 2 * MAX_N && c[7][5:0] == 0;
-      OP_SOFTMAX:  return c[3] != 0 && c[3] <= MAX_N && c[4][5:0] == 0 && c[7] >= 1 && c[7] <= 16;
+      OP_SOFTMAX:  return c[3] != 0 && c[3] <= MAX_N && c[4][5:0] == 0 && c[7] >= 1 && c[7] <= 16 &&
+                          (32'd1 << c[7]) + 1 <= NBUF / 4;
       OP_MULSC:    return c[5] != 0 && c[5] <= MAX_N && c[7][5:0] == 0;
       OP_SILU:     return c[4] != 0 && c[4] <= MAX_N && c[5][5:0] == 0 && c[8] <= 16 &&
                           ((2 * c[7]) << c[8]) + 1 <= NBUF / 4;
@@ -134,57 +151,60 @@ module vpu
     return r;
   endfunction
 
-  // ---- Buffers ---------------------------------------------------------------------
-  // A, B, C: operands (byte arrays, loaded realigned); O: results
-  logic [7:0] buf_a [NBUF];
-  logic [7:0] buf_b [NBUF];
-  logic [7:0] buf_c [NBUF];
-  logic [7:0] buf_o [NBUF];
-
-  function automatic logic signed [31:0] wa(int i);
-    return {buf_a[4 * i + 3], buf_a[4 * i + 2], buf_a[4 * i + 1], buf_a[4 * i]};
-  endfunction
-  function automatic logic signed [31:0] wb(int i);
-    return {buf_b[4 * i + 3], buf_b[4 * i + 2], buf_b[4 * i + 1], buf_b[4 * i]};
-  endfunction
-  function automatic logic signed [31:0] wc(int i);
-    return {buf_c[4 * i + 3], buf_c[4 * i + 2], buf_c[4 * i + 1], buf_c[4 * i]};
-  endfunction
-  function automatic logic signed [31:0] wo(int i);
-    return {buf_o[4 * i + 3], buf_o[4 * i + 2], buf_o[4 * i + 1], buf_o[4 * i]};
+  function automatic logic signed [32:0] sx(logic [31:0] v);   // a multiplier input
+    return {v[31], v};
   endfunction
 
-  // ---- Element functions --------------------------------------------------------------
-  function automatic logic signed [31:0] exp_neg(logic signed [31:0] d, logic signed [31:0] log2e,
-                                                 int bits);
-    logic signed [63:0] y, nn, v, lo, hi, s;
-    int sh, idx, fr;
-    y  = rs(mul(d, log2e), 30);
-    nn = y >>> 16;
-    sh = 16 - bits;
-    idx = int'(y[15:0]) >> sh;
-    fr  = int'(y[15:0]) & ((1 << sh) - 1);
-    lo = 64'($unsigned(wc(idx)));          // LUTs are uint32
-    hi = 64'($unsigned(wc(idx + 1)));
-    v  = lo + rs((hi - lo) * 64'(fr), sh);
-    s  = 64'sd14 - nn;
+  // ---- LUT lookups (exp_neg, sigmoid_q30 in ops.c), split at the table read -------------
+  // The products come from the lanes' multipliers.
+  typedef struct packed { logic [31:0] idx, fr, nn; } lk_t;
+
+  // y = rs(d * log2e, 30): its integer part and table position
+  function automatic lk_t exp_idx(logic signed [63:0] d_log2e, int bits);
+    logic signed [63:0] y;
+    int sh;
+    lk_t r;
+    y     = rs(d_log2e, 30);
+    sh    = 16 - bits;
+    r.nn  = 32'(y >>> 16);
+    r.idx = 32'(int'(y[15:0]) >> sh);
+    r.fr  = 32'(int'(y[15:0]) & ((1 << sh) - 1));
+    return r;
+  endfunction
+
+  // lo + rs((hi - lo) * fr, sh); LUTs are uint32
+  function automatic logic signed [63:0] interp(logic [31:0] lo, logic signed [63:0] dfr, int sh);
+    return $signed(64'(lo)) + rs(dfr, sh);
+  endfunction
+
+  function automatic logic signed [31:0] exp_fin(logic signed [63:0] v, lk_t k);
+    logic signed [63:0] s;
+    s = 64'sd14 - 64'($signed(k.nn));
     return s > 62 ? 32'sd0 : 32'(rs(v, int'(s)));
   endfunction
 
-  function automatic logic signed [31:0] sigmoid_q30(logic signed [31:0] x, logic signed [31:0] range,
-                                                     int step_bits);
-    logic signed [63:0] u, top, lo, hi;
-    int sh, idx, fr;
+  function automatic lk_t sig_idx(logic signed [31:0] x, logic signed [31:0] range, int step_bits);
+    logic signed [63:0] u, top;
+    int sh;
+    lk_t r;
     u   = 64'(x) + (64'(range) <<< 16);
     top = ((64'sd2 * 64'(range)) <<< 16) - 1;
     if (u < 0)   u = 0;
     if (u > top) u = top;
-    sh  = 16 - step_bits;
-    idx = int'(u >>> sh);
-    fr  = int'(u[31:0]) & ((1 << sh) - 1);
-    lo = 64'($unsigned(wc(idx)));          // LUTs are uint32
-    hi = 64'($unsigned(wc(idx + 1)));
-    return 32'(lo + rs((hi - lo) * 64'(fr), sh));
+    sh    = 16 - step_bits;
+    r.idx = 32'(u >>> sh);
+    r.fr  = 32'(int'(u[31:0]) & ((1 << sh) - 1));
+    r.nn  = '0;
+    return r;
+  endfunction
+
+  // Words idx and idx + 1 of C from the rows read: row idx / 16 is in bank
+  // (idx / 16) % 2, the next row in the other bank
+  function automatic logic [63:0] lut_pair(logic [511:0] e_row, logic [511:0] o_row, logic [31:0] idx);
+    logic [511:0] r0, r1;
+    r0 = idx[4] ? o_row : e_row;
+    r1 = idx[4] ? e_row : o_row;
+    return {idx[3:0] == 4'hF ? r1[31:0] : r0[32 * (32'(idx[3:0]) + 1) +: 32], r0[32 * 32'(idx[3:0]) +: 32]};
   endfunction
 
   // ---- Phases --------------------------------------------------------------------------
@@ -202,8 +222,16 @@ module vpu
   phase_t ph;
   pass_t  ps;
   logic   busy;
-  logic [31:0] c, c_end;                // beat counter of a pass, last beat
+  logic [31:0] c, c_end;                // row of a pass (16 elements) to read next, last row
   logic [31:0] i_lo, i_hi;              // element range of a pass (inclusive)
+  logic        iss_more;                // rows left to read
+  logic        p1_v;                    // a row was read last cycle: compute it
+  logic [31:0] p1_c;
+  logic        p1_rh, p1_cp;            // its rope half row; its C row's bank
+  logic [4:0]  lstep;                   // LUT passes: step within the row
+  logic signed [31:0] yrow [L];         // LUT passes: results of the row
+  lk_t         lq [LP];                 // LUT passes: lookups read last cycle
+  wire  lut_ps = ps == PS_EXP || ps == PS_SILU;
 
   // Loads: up to 3 streams into A, B, C
   typedef struct packed { logic [1:0] dst; logic [31:0] addr, bytes; } stream_t;
@@ -215,6 +243,11 @@ module vpu
   typedef struct packed { logic [1:0] s; logic [31:0] beat; } tag_t;
   tag_t        tags [RD_DEPTH];
   logic [RDW-1:0] tag_h, tag_t_;
+  logic [511:0]   ld_hold;              // the stream's previous beat
+  logic           fl_v;                 // a stream's last row, written the cycle after its last beat
+  logic [1:0]     fl_dst;
+  logic [RW-1:0]  fl_row;
+  logic [511:0]   fl_data;
 
   // Scalars
   logic signed [63:0] acc64;            // sum of squares / sum of exps
@@ -222,6 +255,7 @@ module vpu
   logic [63:0]        qm;               // quantize: max |x|
   logic signed [31:0] inv, recip;       // rmsnorm 1/rms, softmax 1/sum, quantize 127/max
   int                 k_sh;             // rmsnorm normalization shift
+  (* fsm_encoding = "none" *)           // not a state machine (Yosys would extract 65 states)
   int                 qb;               // quantize: bit length of max
   logic [31:0]        grp;              // quantize: group number
   logic signed [31:0] best_v [L];
@@ -244,11 +278,38 @@ module vpu
   logic [$clog2(WFD)-1:0] wf_h, wf_t;
   logic [$clog2(WFD):0]   wf_n;
   logic [31:0] n_aw, n_b;
-  logic [31:0] st_i, st_end;            // store counter
+  logic [31:0] st_i, st_end;            // stores: rows of O read, rows to read
+  logic        s1_v;                    // a row of O was read last cycle: write it
+  logic [31:0] s1_i;
+  logic [511:0] s_hold;                 // quantize store: the previous row
   wire  wf_room = wf_n != ($clog2(WFD)+1)'(WFD);
 
+  // ---- Buffers ---------------------------------------------------------------------
+  logic          a_we, b_we, c_we, o_we;
+  logic [RW-1:0] a_wa, b_wa, c_wa, o_wa;
+  logic [511:0]  a_wd, b_wd, c_wd, o_wd;
+  logic [63:0]   o_be;
+  logic          a_re, b_re, o_re;
+  logic [RW-1:0] a_ra, b_ra, o_ra;
+  logic [511:0]  a_rd, b_rd, o_rd;
+  logic          c_re  [LP];
+  logic [CW-1:0] ce_ra [LP], co_ra [LP];
+  logic [511:0]  ce_rd [LP], co_rd [LP];
+
+  sram #(.W(512), .D(NR)) u_a (.clk(clk), .we(a_we), .wa(a_wa), .wd(a_wd), .be('1),
+                               .re(a_re), .ra(a_ra), .rd(a_rd));
+  sram #(.W(512), .D(NR)) u_b (.clk(clk), .we(b_we), .wa(b_wa), .wd(b_wd), .be('1),
+                               .re(b_re), .ra(b_ra), .rd(b_rd));
+  sram #(.W(512), .D(NR)) u_o (.clk(clk), .we(o_we), .wa(o_wa), .wd(o_wd), .be(o_be),
+                               .re(o_re), .ra(o_ra), .rd(o_rd));
+  for (genvar p = 0; p < LP; p++) begin : g_c
+    sram #(.W(512), .D(NRH)) u_ce (.clk(clk), .we(c_we && !c_wa[0]), .wa(CW'(c_wa >> 1)),
+                                   .wd(c_wd), .be('1), .re(c_re[p]), .ra(ce_ra[p]), .rd(ce_rd[p]));
+    sram #(.W(512), .D(NRH)) u_co (.clk(clk), .we(c_we && c_wa[0]), .wa(CW'(c_wa >> 1)),
+                                   .wd(c_wd), .be('1), .re(c_re[p]), .ra(co_ra[p]), .rd(co_rd[p]));
+  end
+
   // ---- Load: issue ------------------------------------------------------------------
-  wire  [31:0] st_first = {st[is_st].addr[31:6], 6'b0};
   wire  [31:0] st_end_b = st[is_st].addr + st[is_st].bytes - 1;
   wire  [31:0] st_last  = {st_end_b[31:6], 6'b0};
   wire  ld_issue = busy && ph == PH_LOAD && is_st < n_st && rd_out != (RDW+1)'(RD_DEPTH);
@@ -276,15 +337,52 @@ module vpu
   assign cmd_ready = !busy;
   assign done = busy && ph == PH_ACK && wf_n == 0 && n_b == n_aw;
 
+  // ---- Load: realign each beat into a row ---------------------------------------------
+  // Row r of a stream (its bytes 64r..) = the tail of beat r and the head of
+  // beat r + 1. Beat k > 0 completes row k - 1; the last beat may also start
+  // one more row, written the next cycle (fl_*). The next stream goes to
+  // another buffer, so the two writes never meet in one buffer.
+  tag_t        rt;
+  stream_t     rsm;
+  logic [31:0] rk, r_end;
+  logic        rlast;
+  logic [511:0] ld_row, ld_tail;
+  always_comb begin
+    rt      = tags[tag_h];
+    rsm     = st[rt.s];
+    rk      = (rt.beat - {rsm.addr[31:6], 6'b0}) >> 6;
+    r_end   = rsm.addr + rsm.bytes - 1;
+    rlast   = rt.beat == {r_end[31:6], 6'b0};
+    ld_row  = 512'({axi_resp.r.data, rk == 0 ? axi_resp.r.data : ld_hold} >> {rsm.addr[5:0], 3'b0});
+    ld_tail = 512'({axi_resp.r.data, axi_resp.r.data} >> {rsm.addr[5:0], 3'b0});
+  end
+  wire          ld_w   = r_fire && (rk != 0 || rlast);
+  wire [RW-1:0] ld_wa  = rk == 0 ? '0 : RW'(rk - 1);
+  wire          fl_set = r_fire && rlast && rk != 0 && (rsm.bytes + 63) >> 6 == rk + 1;
+
+  always_comb begin
+    a_we = ld_w && rsm.dst == 2'd0 || fl_v && fl_dst == 2'd0;
+    b_we = ld_w && rsm.dst == 2'd1 || fl_v && fl_dst == 2'd1;
+    c_we = ld_w && rsm.dst == 2'd2 || fl_v && fl_dst == 2'd2;
+    a_wa = ld_w && rsm.dst == 2'd0 ? ld_wa : fl_row;
+    b_wa = ld_w && rsm.dst == 2'd1 ? ld_wa : fl_row;
+    c_wa = ld_w && rsm.dst == 2'd2 ? ld_wa : fl_row;
+    a_wd = ld_w && rsm.dst == 2'd0 ? ld_row : fl_data;
+    b_wd = ld_w && rsm.dst == 2'd1 ? ld_row : fl_data;
+    c_wd = ld_w && rsm.dst == 2'd2 ? ld_row : fl_data;
+  end
+
   // ---- Next steps after a pass, division or store ---------------------------------------
   // Start a pass over elements lo..hi
   task automatic start_pass(pass_t p, logic [31:0] lo, logic [31:0] hi);
-    ph   <= PH_PASS;
-    ps   <= p;
-    i_lo <= lo;
-    i_hi <= hi;
-    c    <= lo >> 4;
+    ph    <= PH_PASS;
+    ps    <= p;
+    i_lo  <= lo;
+    i_hi  <= hi;
+    c     <= lo >> 4;
     c_end <= hi >> 4;
+    iss_more <= 1'b1;
+    lstep <= '0;
   endtask
 
   // num / den, one quotient bit per cycle. The quotient is known to be below
@@ -325,14 +423,216 @@ module vpu
     ph <= PH_LOAD;
   endtask
 
-  // ---- Lanes of the current pass (combinational), and their reductions --------------------
-  logic                lane_v [L];
-  int                  lane_i [L];
-  always_comb
-    for (int l = 0; l < L; l++) begin
-      lane_i[l] = int'(c) * L + l;
-      lane_v[l] = 32'(lane_i[l]) >= i_lo && 32'(lane_i[l]) <= i_hi;
+  // ---- Reads: pass rows, LUT lookups, rows to store ----------------------------------------
+  wire iss       = busy && ph == PH_PASS && !lut_ps && iss_more;
+  wire lut_row   = busy && ph == PH_PASS && lut_ps && (lstep == 0 || lstep == 5'(LG + 1) && c != c_end);
+  wire lut_issue = busy && ph == PH_PASS && lut_ps && lstep >= 1 && lstep <= 5'(LG);
+  wire lut_fin   = busy && ph == PH_PASS && lut_ps && lstep >= 2;
+  wire s_iss     = busy && (ph == PH_STORE || ph == PH_STORE_Q) && st_i != st_end &&
+                   32'(wf_n) + 32'(s1_v) < WFD;
+  wire [31:0] rope_row = rope_mod >> 5;
+  lk_t lk_now [LP];                     // LUT lookups of this cycle (datapath below)
+
+  always_comb begin
+    a_re = 1'b0;  a_ra = '0;
+    b_re = 1'b0;  b_ra = '0;
+    o_re = 1'b0;  o_ra = '0;
+    for (int p = 0; p < LP; p++) begin
+      c_re[p] = 1'b0;  ce_ra[p] = '0;  co_ra[p] = '0;
     end
+    if (iss) begin
+      a_re = ps != PS_SCALE;
+      a_ra = ps == PS_DEQUANT ? RW'(c >> 2) : ps == PS_AMAX ? RW'(c - (i_lo >> 4)) : RW'(c);
+      b_re = ps == PS_NORM || ps == PS_ROPE || ps == PS_MULSC || ps == PS_ADD;
+      b_ra = ps == PS_ROPE ? RW'(rope_row) : RW'(c);
+      c_re[0]  = ps == PS_ROPE || ps == PS_MULSC;
+      ce_ra[0] = CW'((ps == PS_ROPE ? rope_row : c) >> 1);
+      co_ra[0] = ce_ra[0];
+      o_re = ps == PS_SCALE;
+      o_ra = RW'(c);
+    end
+    if (lut_row) begin
+      a_re = 1'b1;
+      b_re = ps == PS_SILU;
+      a_ra = RW'(lstep == 0 ? c : c + 1);
+      b_ra = a_ra;
+    end
+    if (lut_issue)
+      for (int p = 0; p < LP; p++) begin
+        automatic logic [31:0] r1 = (lk_now[p].idx >> 4) + 1;
+        c_re[p]  = 1'b1;
+        co_ra[p] = CW'(lk_now[p].idx >> 5);
+        ce_ra[p] = r1 >> 1 >= NRH ? '0 : CW'(r1 >> 1);
+      end
+    if (s_iss) begin
+      o_re = 1'b1;
+      o_ra = ph == PH_STORE ? RW'(st_i) :
+             a[4] == 1      ? RW'((i_lo >> 6) + st_i) : RW'((i_lo + st_i) >> 6);
+    end
+  end
+
+  // ---- Datapath: the row read last cycle, or a LUT pass's lane groups ------------------------
+  // Two 33 x 33 multipliers per lane, shared by every op (one runs at a
+  // time). Slot 2 may take slot-1 products and lower lanes' slot-2
+  // products: NORM's second product, ROPE's other two, and the LUT chain.
+  // LUT port p uses lane p (exp: d * log2e), p + LP (interpolation, then
+  // SiLU's x * sigmoid) and p + 2 LP (SiLU's s * b), so LP <= 5.
+  logic signed [31:0]  xa [L], xb [L], xc [L], xo [L];
+  logic [511:0]        c_row;
+  logic signed [32:0]  m1a [L], m1b [L], m2a [L], m2b [L];
+  logic signed [63:0]  pr1 [L], pr2 [L];
+  logic [63:0]         lw [LP];         // LUT words idx, idx + 1 of each port
+  logic signed [127:0] ss;
+  logic signed [63:0]  esum;
+  logic signed [31:0]  m_;
+  logic [63:0]         qm_;
+  logic signed [31:0]  yl [LP];         // LUT pass: the group finished this cycle
+
+  // pr2[l - LP] is assigned earlier in the lane loop than it is read
+  // verilator lint_off ALWCOMBORDER
+  always_comb begin
+    c_row = p1_cp ? co_rd[0] : ce_rd[0];
+    for (int l = 0; l < L; l++) begin
+      xa[l] = a_rd[32 * l +: 32];
+      xb[l] = b_rd[32 * l +: 32];
+      xc[l] = c_row[32 * l +: 32];
+      xo[l] = o_rd[32 * l +: 32];
+      m1a[l] = '0;  m1b[l] = '0;  m2a[l] = '0;  m2b[l] = '0;
+    end
+    for (int p = 0; p < LP; p++) begin
+      lw[p] = lut_pair(ce_rd[p], co_rd[p], lq[p].idx);
+      lk_now[p] = '0;
+      yl[p] = '0;
+    end
+
+    // Slot 1
+    if (p1_v)
+      for (int l = 0; l < L; l++) begin
+        automatic int b = 16 * int'(p1_c[1:0]) + l;
+        automatic int h = l / 2;
+        case (ps)
+          PS_DEQUANT:        begin m1a[l] = 33'($signed(a_rd[8 * b +: 8])); m1b[l] = sx(a[2]); end
+          PS_SS:             begin m1a[l] = sx(xa[l]); m1b[l] = sx(xa[l]); end
+          PS_NORM, PS_QOUT:  begin m1a[l] = sx(xa[l]); m1b[l] = sx(inv); end
+          PS_SCALE:          begin m1a[l] = sx(xo[l]); m1b[l] = sx(recip); end
+          PS_MULSC:          begin m1a[l] = sx(xa[l]); m1b[l] = sx(xb[l]); end
+          PS_ROPE: begin     // lane 2h: x0 * cos, lane 2h + 1: x0 * sin
+            m1a[l] = sx(xa[2 * h]);
+            m1b[l] = l % 2 == 0 ? sx(xb[8 * int'(p1_rh) + h]) : sx(xc[8 * int'(p1_rh) + h]);
+          end
+          default: ;
+        endcase
+      end
+    if (lut_issue && ps == PS_EXP)
+      for (int p = 0; p < LP; p++) begin
+        automatic logic signed [31:0] x = a_rd[32 * ((int'(lstep) - 1) * LP + p) +: 32];
+        automatic logic signed [63:0] d = 64'(x) - 64'(mx);
+        m1a[p] = sx(d < -64'sd2147483648 ? 32'sh8000_0000 : d[31:0]);
+        m1b[p] = sx(a[4]);
+      end
+    if (lut_fin)
+      for (int p = 0; p < LP; p++) begin
+        m1a[LP + p] = {1'b0, lw[p][63:32]} - {1'b0, lw[p][31:0]};
+        m1b[LP + p] = {1'b0, lq[p].fr};
+      end
+    for (int l = 0; l < L; l++) pr1[l] = m1a[l] * m1b[l];
+
+    // Slot 2, lane by lane
+    for (int l = 0; l < L; l++) begin
+      automatic int h = l / 2;
+      if (p1_v)
+        case (ps)
+          PS_NORM: begin
+            m2a[l] = sx(sat32(rs(pr1[l], 44 - k_sh)));
+            m2b[l] = sx(xb[l]);
+          end
+          PS_ROPE: begin     // lane 2h: x1 * sin, lane 2h + 1: x1 * cos
+            m2a[l] = sx(xa[2 * h + 1]);
+            m2b[l] = l % 2 == 0 ? sx(xc[8 * int'(p1_rh) + h]) : sx(xb[8 * int'(p1_rh) + h]);
+          end
+          default: ;
+        endcase
+      if (lut_fin && ps == PS_SILU && l >= LP && l < 3 * LP) begin
+        automatic int p  = l % LP;
+        automatic int lx = (int'(lstep) - 2) * LP + p;      // the lane being finished
+        if (l < 2 * LP) begin
+          m2a[l] = sx(xa[lx]);
+          m2b[l] = sx(32'(interp(lw[p][31:0], pr1[l], 16 - int'(a[6]))));   // sigmoid
+        end else begin
+          m2a[l] = sx(sat32(rs(pr2[l - LP], 30)));
+          m2b[l] = sx(xb[lx]);
+        end
+      end
+      pr2[l] = m2a[l] * m2b[l];
+    end
+
+    // LUT lookups of this cycle (their reads in the block above)
+    if (lut_issue)
+      for (int p = 0; p < LP; p++) begin
+        automatic int l = (int'(lstep) - 1) * LP + p;
+        lk_now[p] = ps == PS_EXP ? exp_idx(pr1[p], int'(a[5]))
+                                 : sig_idx(a_rd[32 * l +: 32], a[5], int'(a[6]));
+        if (32'(int'(c) * L + l) > i_hi) lk_now[p].idx = '0;   // past n: keep the rows in range
+      end
+
+    // Results
+    ss = '0;  esum = '0;  m_ = mx;  qm_ = qm;
+    o_we = 1'b0;  o_wa = '0;  o_wd = '0;  o_be = '1;
+
+    if (p1_v) begin
+      o_we = ps == PS_DEQUANT || ps == PS_NORM || ps == PS_QOUT || ps == PS_ROPE ||
+             ps == PS_SCALE || ps == PS_MULSC || ps == PS_ADD;
+      o_wa = ps == PS_QOUT ? RW'(p1_c >> 2) : RW'(p1_c);
+      if (ps == PS_QOUT) o_be = '0;
+      for (int l = 0; l < L; l++) begin
+        automatic int  i = int'(p1_c) * L + l;
+        automatic logic v = 32'(i) >= i_lo && 32'(i) <= i_hi;
+        automatic int  b = 16 * int'(p1_c[1:0]) + l;      // QOUT: byte of the row
+        case (ps)
+          PS_DEQUANT: o_wd[32 * l +: 32] = sat32(rs(pr1[l], int'(a[3]) - 16));
+          PS_SS:      if (v) ss += 128'(pr1[l]);
+          PS_NORM:    o_wd[32 * l +: 32] = sat32(rs(pr2[l], 16));
+          PS_QMAX: if (v) begin
+            automatic logic signed [63:0] x = 64'(xa[l]);
+            automatic logic [63:0] ab = x < 0 ? 64'(-x) : 64'(x);
+            if (ab > qm_) qm_ = ab;
+          end
+          PS_QOUT: if (v) begin
+            automatic logic signed [63:0] q = rs(pr1[l], qb + 23);
+            o_wd[8 * b +: 8] = q > 127 ? 8'sd127 : q < -127 ? -8'sd127 : q[7:0];
+            o_be[b] = 1'b1;
+          end
+          PS_ROPE:    o_wd[32 * l +: 32] = l % 2 == 0 ? sat32(rs(pr1[l] - pr2[l], 30))
+                                                      : sat32(rs(pr1[l] + pr2[l], 30));
+          PS_MAX:     if (v && xa[l] > m_) m_ = xa[l];
+          PS_SCALE: begin
+            automatic logic signed [63:0] y = rs(pr1[l], 30);
+            o_wd[32 * l +: 32] = y[31:0];
+          end
+          PS_MULSC:   o_wd[32 * l +: 32] = sat32(rs(pr1[l], int'(xc[l]) - (int'(a[4]) - 16)));
+          PS_ADD:     o_wd[32 * l +: 32] = sat32(64'(xa[l]) + 64'(xb[l]));
+          default: ;                    // AMAX in the registers
+        endcase
+      end
+    end
+
+    if (lut_fin) begin
+      for (int p = 0; p < LP; p++) begin
+        automatic int l = (int'(lstep) - 2) * LP + p;
+        if (ps == PS_EXP) begin
+          yl[p] = exp_fin(interp(lw[p][31:0], pr1[LP + p], 16 - int'(a[5])), lq[p]);
+          if (32'(int'(c) * L + l) <= i_hi) esum += 64'(yl[p]);
+        end else yl[p] = sat32(rs(pr2[2 * LP + p], 16));
+      end
+      if (lstep == 5'(LG + 1)) begin
+        o_we = 1'b1;
+        o_wa = RW'(c);
+        for (int l = 0; l < L; l++) o_wd[32 * l +: 32] = yrow[l];
+        for (int p = 0; p < LP; p++) o_wd[32 * ((LG - 1) * LP + p) +: 32] = yl[p];
+      end
+    end
+  end
+  // verilator lint_on ALWCOMBORDER
 
   // Argmax ties: the first (lowest index) of the largest
   logic [31:0] amax_i;
@@ -356,6 +656,7 @@ module vpu
       rd_out <= '0;  tag_h <= '0;  tag_t_ <= '0;
       wf_h <= '0;  wf_t <= '0;  wf_n <= '0;
       n_aw <= '0;  n_b <= '0;
+      p1_v <= 1'b0;  s1_v <= 1'b0;  fl_v <= 1'b0;  iss_more <= 1'b0;
     end else begin
       automatic logic wf_push = 1'b0;
       automatic wbeat_t wr = '0;
@@ -436,29 +737,25 @@ module vpu
         end else is_addr <= is_addr + 64;
       end
       if (r_fire) begin
-        automatic tag_t t = tags[tag_h];
-        for (int k = 0; k < 64; k++) begin
-          automatic logic [31:0] ba = t.beat + 32'(k);
-          automatic logic [31:0] off = ba - st[t.s].addr;
-          if (ba >= st[t.s].addr && off < st[t.s].bytes)
-            case (st[t.s].dst)
-              2'd0:    buf_a[off[BW-1:0]] <= axi_resp.r.data[8 * k +: 8];
-              2'd1:    buf_b[off[BW-1:0]] <= axi_resp.r.data[8 * k +: 8];
-              default: buf_c[off[BW-1:0]] <= axi_resp.r.data[8 * k +: 8];
-            endcase
-        end
+        ld_hold <= axi_resp.r.data;
         tag_h <= tag_h + 1'b1;
+      end
+      fl_v <= fl_set;
+      if (fl_set) begin
+        fl_dst  <= rsm.dst;
+        fl_row  <= RW'(rk);
+        fl_data <= ld_tail;
       end
       rd_out <= rd_out + (RDW+1)'(ar_fire) - (RDW+1)'(r_fire);
 
       // Load finished: the op's first pass
-      if (busy && ph == PH_LOAD && is_st == n_st && rd_out == 0 && !r_fire) begin
+      if (busy && ph == PH_LOAD && is_st == n_st && rd_out == 0 && !r_fire && !fl_v) begin
         case (op)
           OP_DEQUANT:  start_pass(PS_DEQUANT, 0, n - 1);
           OP_RMSNORM:  begin acc64 <= '0; start_pass(PS_SS, 0, n - 1); end
           OP_QUANTIZE: begin grp <= '0; quant_group(0); end
           OP_ROPE:     begin rope_mod <= '0; start_pass(PS_ROPE, 0, n - 1); end
-          OP_SOFTMAX:  begin mx <= wa(0); start_pass(PS_MAX, 0, n - 1); end
+          OP_SOFTMAX:  begin mx <= 32'sh8000_0000; start_pass(PS_MAX, 0, n - 1); end
           OP_MULSC:    start_pass(PS_MULSC, 0, n - 1);
           OP_SILU:     start_pass(PS_SILU, 0, n - 1);
           OP_ADD:      start_pass(PS_ADD, 0, n - 1);
@@ -467,95 +764,35 @@ module vpu
         endcase
       end
 
-      // ---- Passes: one beat (16 elements) per cycle ----
-      if (busy && ph == PH_PASS) begin
-        automatic logic signed [127:0] ss = '0;
-        automatic logic signed [63:0]  esum = '0;
-        automatic logic signed [31:0]  m_ = mx;
-        automatic logic [63:0]         qm_ = qm;
+      // ---- Passes: read a row, compute it the next cycle ----
+      if (iss) begin
+        p1_c  <= c;
+        p1_rh <= rope_mod[4];
+        p1_cp <= ps == PS_ROPE ? rope_row[0] : c[0];
+        if (c == c_end) iss_more <= 1'b0;
+        else c <= c + 1;
+        if (ps == PS_ROPE) rope_mod <= (rope_mod + 16 == a[4]) ? 32'd0 : rope_mod + 16;
+      end
+      p1_v <= iss;
+
+      if (p1_v) begin
         for (int l = 0; l < L; l++) begin
-          automatic int i = lane_i[l];
-          if (lane_v[l]) begin
-            automatic int j = i - int'(i_lo);     // element within the pass range
-            case (ps)
-              PS_DEQUANT: begin
-                automatic logic signed [31:0] y = sat32(rs(mul(32'($signed(buf_a[i])), a[2]), int'(a[3]) - 16));
-                {buf_o[4 * i + 3], buf_o[4 * i + 2], buf_o[4 * i + 1], buf_o[4 * i]} <= y;
-              end
-              PS_SS: ss += 128'(mul(wa(i), wa(i)));
-              PS_NORM: begin
-                automatic logic signed [31:0] z = sat32(rs(mul(wa(i), inv), 44 - k_sh));
-                automatic logic signed [31:0] y = sat32(rs(mul(z, wb(i)), 16));
-                {buf_o[4 * i + 3], buf_o[4 * i + 2], buf_o[4 * i + 1], buf_o[4 * i]} <= y;
-              end
-              PS_QMAX: begin
-                automatic logic signed [63:0] x = 64'(wa(i));
-                automatic logic [63:0] ab = x < 0 ? 64'(-x) : 64'(x);
-                if (ab > qm_) qm_ = ab;
-              end
-              PS_QOUT: begin
-                automatic logic signed [63:0] v = rs(mul(wa(i), inv), qb + 23);
-                buf_o[j] <= v > 127 ? 8'sd127 : v < -127 ? -8'sd127 : v[7:0];
-              end
-              PS_ROPE: if (l % 2 == 0) begin
-                automatic int jj = (int'(rope_mod) + l) / 2;
-                automatic logic signed [31:0] x0 = wa(i), x1 = wa(i + 1), cs = wb(jj), sn = wc(jj);
-                automatic logic signed [31:0] y0 = sat32(rs(mul(x0, cs) - mul(x1, sn), 30));
-                automatic logic signed [31:0] y1 = sat32(rs(mul(x0, sn) + mul(x1, cs), 30));
-                {buf_o[4 * i + 3], buf_o[4 * i + 2], buf_o[4 * i + 1], buf_o[4 * i]} <= y0;
-                {buf_o[4 * i + 7], buf_o[4 * i + 6], buf_o[4 * i + 5], buf_o[4 * i + 4]} <= y1;
-              end
-              PS_MAX: if (wa(i) > m_) m_ = wa(i);
-              PS_EXP: begin
-                automatic logic signed [63:0] d = 64'(wa(i)) - 64'(mx);
-                automatic logic signed [31:0] e =
-                  exp_neg(d < -64'sd2147483648 ? 32'sh8000_0000 : d[31:0], a[4], int'(a[5]));
-                {buf_o[4 * i + 3], buf_o[4 * i + 2], buf_o[4 * i + 1], buf_o[4 * i]} <= e;
-                esum += 64'(e);
-              end
-              PS_SCALE: begin
-                automatic logic signed [63:0] v = rs(mul(wo(i), recip), 30);
-                {buf_o[4 * i + 3], buf_o[4 * i + 2], buf_o[4 * i + 1], buf_o[4 * i]} <= v[31:0];
-              end
-              PS_MULSC: begin
-                automatic logic signed [31:0] y = sat32(rs(mul(wa(i), wb(i)), int'(wc(i)) - (int'(a[4]) - 16)));
-                {buf_o[4 * i + 3], buf_o[4 * i + 2], buf_o[4 * i + 1], buf_o[4 * i]} <= y;
-              end
-              PS_SILU: begin
-                automatic logic signed [31:0] sg = sigmoid_q30(wa(i), a[5], int'(a[6]));
-                automatic logic signed [31:0] s  = sat32(rs(mul(wa(i), sg), 30));
-                automatic logic signed [31:0] y  = sat32(rs(mul(s, wb(i)), 16));
-                {buf_o[4 * i + 3], buf_o[4 * i + 2], buf_o[4 * i + 1], buf_o[4 * i]} <= y;
-              end
-              PS_ADD: begin
-                automatic logic signed [31:0] y = sat32(64'(wa(i)) + 64'(wb(i)));
-                {buf_o[4 * i + 3], buf_o[4 * i + 2], buf_o[4 * i + 1], buf_o[4 * i]} <= y;
-              end
-              default: begin            // PS_AMAX: element i of the vector is A[j]
-                automatic logic signed [31:0] x = wa(j);
-                if (!best_ok[l] || x > best_v[l]) begin
-                  best_ok[l] <= 1'b1;
-                  best_v[l]  <= x;
-                  best_i[l]  <= 32'(i);
-                end
-              end
-            endcase
+          automatic int i = int'(p1_c) * L + l;
+          if (ps == PS_AMAX && 32'(i) >= i_lo && 32'(i) <= i_hi &&
+              (!best_ok[l] || xa[l] > best_v[l])) begin
+            best_ok[l] <= 1'b1;
+            best_v[l]  <= xa[l];
+            best_i[l]  <= 32'(i);
           end
         end
-
-        // Reductions and the end of the pass
         case (ps)
           PS_SS:   acc64 <= (128'(acc64) + ss > 128'sh7FFF_FFFF_FFFF_FFFF) ? 64'sh7FFF_FFFF_FFFF_FFFF
                                                                         : 64'(128'(acc64) + ss);
           PS_MAX:  mx <= m_;
-          PS_EXP:  acc64 <= acc64 + esum;
           PS_QMAX: qm <= qm_;
           default: ;
         endcase
-        if (ps == PS_ROPE) rope_mod <= (rope_mod + 16 == a[4]) ? 32'd0 : rope_mod + 16;
-
-        if (c != c_end) c <= c + 1;
-        else
+        if (p1_c == c_end)
           case (ps)
             PS_SS: begin
               // v = ss / n + eps, then 1 / sqrt(v), normalized
@@ -564,7 +801,6 @@ module vpu
               start_div(D_SSN, s64, 64'(n), 7'd64);
             end
             PS_MAX:  begin acc64 <= '0; start_pass(PS_EXP, 0, n - 1); end
-            PS_EXP:  start_div(D_RECIP, 64'd1 << 46, 64'(acc64 + esum), 7'd31);  // <= 2**30
             PS_QMAX: begin
               automatic logic [63:0] m = qm_ > 64'h7FFF_FFFF ? 64'h7FFF_FFFF : qm_;
               automatic int b = bitlen64(m);
@@ -573,15 +809,33 @@ module vpu
               start_div(D_QUANT, 64'd127 << (b + 23), m, 7'd31);           // < 127 * 2**24
             end
             PS_QOUT: begin
+              // q_es 1: one more row than beats (each beat spans two rows)
               st_i <= '0;
-              st_end <= a[4] == 1 ? (i_hi - i_lo + 64) >> 6 : i_hi - i_lo + 1;
+              st_end <= a[4] == 1 ? ((i_hi - i_lo + 64) >> 6) + 1 : i_hi - i_lo + 1;
               ph <= PH_STORE_Q;
             end
             PS_AMAX:
               if ((chunk + 1) * MAX_N < a[1]) argmax_chunk(chunk + 1);
               else ph <= PH_STORE_W;
-            default: start_store(4 * n);            // DEQUANT, NORM, ROPE, SCALE, MULSC, SILU, ADD
+            default: start_store(4 * n);            // DEQUANT, NORM, ROPE, SCALE, MULSC, ADD
           endcase
+      end
+
+      // ---- LUT passes: by row, LP lookups per cycle ----
+      // Step 0 reads the first row; steps 1..LG read the LUT for group
+      // step - 1 and finish group step - 2; step LG + 1 finishes the last
+      // group, writes the row and reads the next.
+      if (busy && ph == PH_PASS && lut_ps) begin
+        if (lut_issue) lq <= lk_now;
+        if (lut_fin && lstep <= 5'(LG))
+          for (int p = 0; p < LP; p++) yrow[(int'(lstep) - 2) * LP + p] <= yl[p];
+        if (lut_fin && ps == PS_EXP) acc64 <= acc64 + esum;
+        if (lstep != 5'(LG + 1)) lstep <= lstep + 1;
+        else if (c != c_end) begin
+          c <= c + 1;
+          lstep <= 5'd1;
+        end else if (ps == PS_EXP) start_div(D_RECIP, 64'd1 << 46, 64'(acc64 + esum), 7'd31);  // <= 2**30
+        else start_store(4 * n);
       end
 
       // ---- Divider ----
@@ -623,41 +877,47 @@ module vpu
         end else start_div(D_INV, 64'd1 << 60, sq_r, 7'd31);
       end
 
-      // ---- Stores ----
-      if (busy && ph == PH_STORE && wf_room) begin
-        // Beat st_i of O to y
+      // ---- Stores: read a row of O, write it the next cycle ----
+      if (s_iss) begin
+        st_i <= st_i + 1;
+        s1_i <= st_i;
+      end
+      s1_v <= s_iss;
+
+      if (s1_v && ph == PH_STORE) begin
+        // Row s1_i of O to y
         automatic logic [31:0] y = op == OP_DEQUANT ? a[4] : op == OP_RMSNORM ? a[3] :
                                    op == OP_ROPE ? a[5] : op == OP_SOFTMAX ? a[2] :
                                    op == OP_MULSC ? a[5] : a[3];
-        automatic logic [31:0] bytes = 4 * n;
-        wr.addr = y + (st_i << 6);
-        for (int k = 0; k < 64; k++) begin
-          wr.data[8 * k +: 8] = buf_o[64 * st_i + 32'(k)];
-          wr.strb[k] = 64 * st_i + 32'(k) < bytes;
-        end
+        wr.addr = y + (s1_i << 6);
+        wr.data = o_rd;
+        for (int k = 0; k < 64; k++) wr.strb[k] = 64 * s1_i + 32'(k) < 4 * n;
         wf_push = 1'b1;
-        if (st_i + 1 == st_end) ph <= PH_ACK;
-        st_i <= st_i + 1;
+        if (s1_i + 1 == st_end) ph <= PH_ACK;
       end
 
-      if (busy && ph == PH_STORE_Q && wf_room) begin
-        // Quantize: the group's bytes, by beats (q_es 1) or one at a time
+      if (s1_v && ph == PH_STORE_Q) begin
+        // Quantize: the group's bytes (O[i_lo..i_hi]), by beats (q_es 1) or one at a time
         automatic logic [31:0] base = a[3] + grp * a[5];
         if (a[4] == 1) begin
-          wr.addr = base + (st_i << 6);
-          for (int k = 0; k < 64; k++) begin
-            wr.data[8 * k +: 8] = buf_o[64 * st_i + 32'(k)];
-            wr.strb[k] = 64 * st_i + 32'(k) <= i_hi - i_lo;
+          // Beat t: rows t and t + 1 (from the group's row), rotated by i_lo
+          automatic logic [31:0] t = s1_i - 1;
+          s_hold <= o_rd;
+          if (s1_i != 0) begin
+            wr.addr = base + (t << 6);
+            wr.data = 512'({o_rd, s_hold} >> {i_lo[5:0], 3'b0});
+            for (int k = 0; k < 64; k++) wr.strb[k] = 64 * t + 32'(k) <= i_hi - i_lo;
+            wf_push = 1'b1;
           end
         end else begin
-          automatic logic [31:0] ad = base + st_i * a[4];
+          automatic logic [31:0] ad = base + s1_i * a[4];
+          automatic logic [31:0] j  = i_lo + s1_i;
           wr.addr = {ad[31:6], 6'b0};
-          wr.data[8 * ad[5:0] +: 8] = buf_o[st_i];
+          wr.data[8 * ad[5:0] +: 8] = o_rd[8 * j[5:0] +: 8];
           wr.strb[ad[5:0]] = 1'b1;
+          wf_push = 1'b1;
         end
-        wf_push = 1'b1;
-        st_i <= st_i + 1;
-        if (st_i + 1 == st_end) begin
+        if (s1_i + 1 == st_end) begin
           ph <= PH_STORE_S;
           st_i <= '0;
         end

@@ -9,7 +9,7 @@ stories15M (6 layers, dim 288, vocab 32000) in cycle-accurate simulation
 (Verilator), bit-exact against a Python reference of the same fixed-point
 model.
 
-**318K cycles per token, 305x the core alone**, with the NPU streaming
+**321K cycles per token, 302x the core alone**, with the NPU streaming
 weights for 88% of that time.
 
 ```
@@ -29,7 +29,7 @@ next token (argmax on the VPU).
 |---|---|
 | Core | RV32IM, 2-wide out of order; 4 KiB I- and D-cache for the first 64 KiB, the rest uncached and shared with the units |
 | NPU | 4 x 16 int8 PEs, output stationary, split-K matvec: 64 MACs per cycle, matching the 64 B/cycle memory port; per-row and per-vector rescale to Q16.16 |
-| VPU | 16 int32 lanes, 4 KiB operand buffers, sequential divide and square root: dequant, rmsnorm, quantize, RoPE, softmax, SiLU, add, argmax |
+| VPU | 16 int32 lanes (two shared multipliers each), 4 KiB SRAM operand buffers, sequential divide and square root: dequant, rmsnorm, quantize, RoPE, softmax, SiLU, add, argmax |
 | Copy engine | DMA, 64 B per beat |
 | Interconnect | 512-bit AXI, 6 masters; memory model with latency, jitter and a request queue |
 
@@ -52,22 +52,22 @@ Cycles per token, memory latency 30, 8 positions, without the logit hash
 
 | Model | CPU only | CPU + NPU | CPU + NPU + VPU | Speedup |
 |---|---:|---:|---:|---:|
-| stories15M | 97.0M | 3.94M | **318K** | 305x |
-| small (random, 2 layers) | 1.19M | 336K | 13.4K | 89x |
+| stories15M | 97.0M | 3.94M | **321K** | 302x |
+| small (random, 2 layers) | 1.19M | 336K | 13.8K | 86x |
 
 Where a stories15M token goes (CPU + NPU + VPU):
 
 | | Cycles | |
 |---|---:|---|
 | NPU | 280.7K | 270K beats read: the port is 96% busy while it runs |
-| VPU | 36.7K | load 13.3K, divide 7.8K, write acks 6.5K, passes 5.3K, stores 3.4K |
+| VPU | 39.1K | load 13.4K, divide 7.8K, passes 7.2K, write acks 6.5K, stores 3.8K |
 | CPU only | 0.9K | issuing commands, reading the token |
 | Floor | 261K | weight bytes / 64 B per cycle; 237K without row padding |
 
 - The NPU alone takes the matvecs (25x); the CPU then spends 3.7M cycles per
   token on quantize, SiLU, norms and softmax. The VPU takes those.
 - The units never run at the same time: within a token the work is mostly
-  a serial chain. Of the 57K above the floor, 37K is the VPU and 20K is the
+  a serial chain. Of the 60K above the floor, 39K is the VPU and 20K is the
   NPU's own overhead (x, scales, KV cache, pipeline fill).
 
 ## Interfacing with an out-of-order core
@@ -85,7 +85,7 @@ its own doorbell from leaving). The core now does this itself:
 | FENCE waits until every earlier store is acknowledged | Fence before a command that reads what the CPU wrote; `soc_wait` ends with one |
 | Stores leave only after commit | Commands are stores, so never speculative |
 
-With the NPU and VPU, the same 318K cycles per token. The `order` test reads
+With the NPU and VPU, cycles per token did not change (318K). The `order` test reads
 stale data without the fences (62 of 64 with slow MMIO), and the model's
 tokens go wrong without the one in `soc_wait`.
 
@@ -108,9 +108,12 @@ tokens go wrong without the one in `soc_wait`.
 ## Not done
 
 - **FPGA (AWS F2)**: planned in the spec (one clock, `sh_ddr`, a host
-  program), not built. The VPU's byte-addressed buffers would need reworking
-  for block RAM, and the clock and real DDR bandwidth are unknown, so all
+  program), not built. The clock and real DDR bandwidth are unknown, so all
   results are in cycles.
+- **VPU timing and size**: it synthesizes (`scripts/synth.py --only vpu`),
+  but its longest path is 359 gate levels (argmax's 16-lane serial compare;
+  the core's is 153), and at about 480K cells it is the largest block: 16
+  lanes of 64-bit shifts, saturation and multipliers.
 - **Row padding**: weight rows are padded to 64 bytes (288 -> 320), 9% of
   the weight traffic; removing it needs the NPU to realign rows.
 - **Overlap**: finer waits could run RoPE and attention on the VPU while the
