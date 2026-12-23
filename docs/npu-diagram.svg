@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 720" width="920" height="720" font-family="'Times New Roman', Times, Georgia, serif">
   <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+    <marker id="arrow" viewBox="0 0 10 10" refX="7.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0,1 L10,5 L0,9 z" fill="#111"/>
     </marker>
-    <marker id="arrow-thick" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
+    <marker id="arrow-thick" viewBox="0 0 10 10" refX="2.7" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
       <path d="M0,1 L10,5 L0,9 z" fill="#111"/>
     </marker>
     <pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
@@ -78,37 +78,37 @@
   <text class="note" x="222" y="268" text-anchor="end">row 16g + j, loaded</text>
   <text class="note" x="222" y="283" text-anchor="end">one column at a time</text>
   <text class="sub" x="243" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>0</tspan></text>
-  <path class="wire" d="M243.0,283 V299"/>
+  <path class="wire" d="M243.0,283 V298"/>
   <text class="sub" x="277" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>1</tspan></text>
-  <path class="wire" d="M277.0,283 V299"/>
+  <path class="wire" d="M277.0,283 V298"/>
   <text class="sub" x="311" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>2</tspan></text>
-  <path class="wire" d="M311.0,283 V299"/>
+  <path class="wire" d="M311.0,283 V298"/>
   <text class="sub" x="345" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>3</tspan></text>
-  <path class="wire" d="M345.0,283 V299"/>
+  <path class="wire" d="M345.0,283 V298"/>
   <text class="sub" x="379" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>4</tspan></text>
-  <path class="wire" d="M379.0,283 V299"/>
+  <path class="wire" d="M379.0,283 V298"/>
   <text class="sub" x="413" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>5</tspan></text>
-  <path class="wire" d="M413.0,283 V299"/>
+  <path class="wire" d="M413.0,283 V298"/>
   <text class="sub" x="447" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>6</tspan></text>
-  <path class="wire" d="M447.0,283 V299"/>
+  <path class="wire" d="M447.0,283 V298"/>
   <text class="sub" x="481" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>7</tspan></text>
-  <path class="wire" d="M481.0,283 V299"/>
+  <path class="wire" d="M481.0,283 V298"/>
   <text class="sub" x="515" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>8</tspan></text>
-  <path class="wire" d="M515.0,283 V299"/>
+  <path class="wire" d="M515.0,283 V298"/>
   <text class="sub" x="549" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>9</tspan></text>
-  <path class="wire" d="M549.0,283 V299"/>
+  <path class="wire" d="M549.0,283 V298"/>
   <text class="sub" x="583" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>10</tspan></text>
-  <path class="wire" d="M583.0,283 V299"/>
+  <path class="wire" d="M583.0,283 V298"/>
   <text class="sub" x="617" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>11</tspan></text>
-  <path class="wire" d="M617.0,283 V299"/>
+  <path class="wire" d="M617.0,283 V298"/>
   <text class="sub" x="651" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>12</tspan></text>
-  <path class="wire" d="M651.0,283 V299"/>
+  <path class="wire" d="M651.0,283 V298"/>
   <text class="sub" x="685" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>13</tspan></text>
-  <path class="wire" d="M685.0,283 V299"/>
+  <path class="wire" d="M685.0,283 V298"/>
   <text class="sub" x="719" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>14</tspan></text>
-  <path class="wire" d="M719.0,283 V299"/>
+  <path class="wire" d="M719.0,283 V298"/>
   <text class="sub" x="753" y="278" text-anchor="middle">w<tspan font-size='8' dy='2'>15</tspan></text>
-  <path class="wire" d="M753.0,283 V299"/>
+  <path class="wire" d="M753.0,283 V298"/>
   <rect class="pe" x="230" y="300" width="26" height="26"/>
   <path class="line" d="M243.0,326 V334"/>
   <path class="line" d="M256,313.0 H263"/>
@@ -292,12 +292,12 @@
   <text class="tinyl" x="774" y="419">x bytes 48-63</text>
   <path class="line" d="M180,325 H200 M200,313.0 V415.0"/>
   <circle cx="200" cy="325" r="2.2" fill="#111"/>
-  <path class="wire" d="M200,313.0 H229"/>
-  <path class="wire" d="M200,347.0 H229"/>
+  <path class="wire" d="M200,313.0 H228"/>
+  <path class="wire" d="M200,347.0 H228"/>
   <circle cx="200" cy="347.0" r="2.2" fill="#111"/>
-  <path class="wire" d="M200,381.0 H229"/>
+  <path class="wire" d="M200,381.0 H228"/>
   <circle cx="200" cy="381.0" r="2.2" fill="#111"/>
-  <path class="wire" d="M200,415.0 H229"/>
+  <path class="wire" d="M200,415.0 H228"/>
 
   <!-- ===================== Column sums, rescale, write ===================== -->
   <path class="line" d="M243.0,428 V455"/>
@@ -405,7 +405,7 @@
   <path class="wire" d="M668,562 H632"/>
 
   <!-- ===================== Wires ===================== -->
-  <path class="cmd" d="M210,78 H258"/>
+  <path class="cmd" d="M210,78 H253"/>
   <path class="wire" d="M460,68 H758"/>
   <text class="note" x="610" y="62" text-anchor="middle">reads</text>
   <path class="wire" d="M820,96 V160 H742"/>
@@ -450,7 +450,7 @@
   <g transform="translate(60,702)">
     <path class="wire" d="M0,0 H34"/>
     <text class="legend" x="42" y="4">data flow</text>
-    <path class="cmd" d="M130,0 H164"/>
+    <path class="cmd" d="M130,0 H159"/>
     <text class="legend" x="172" y="4">command</text>
     <rect class="full" x="260" y="-8" width="12" height="16"/>
     <text class="legend" x="280" y="4">held data (beat, scale or command word)</text>

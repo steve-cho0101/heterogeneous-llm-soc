@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 750" width="900" height="750" font-family="'Times New Roman', Times, Georgia, serif">
   <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+    <marker id="arrow" viewBox="0 0 10 10" refX="7.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0,1 L10,5 L0,9 z" fill="#111"/>
     </marker>
-    <marker id="arrow-thick" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
+    <marker id="arrow-thick" viewBox="0 0 10 10" refX="2.7" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
       <path d="M0,1 L10,5 L0,9 z" fill="#111"/>
     </marker>
     <pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
@@ -98,38 +98,38 @@
   <text class="tiny" x="450" y="686" text-anchor="middle">DDR; 0x4000_0000 up shared with the units</text>
 
   <!-- ===================== Wires ===================== -->
-  <path class="wire both" d="M120,96 V148"/>
-  <path class="wire both" d="M225,96 V248"/>
+  <path class="wire both" d="M120,98 V148"/>
+  <path class="wire both" d="M225,98 V248"/>
   <text class="note" x="231" y="175">below 64 KiB</text>
-  <path class="wire both" d="M360,96 V248"/>
+  <path class="wire both" d="M360,98 V248"/>
   <text class="note" x="366" y="175">the rest</text>
-  <path class="wire both" d="M390,306 V348"/>
-  <path class="wire both" d="M355,398 V438"/>
-  <path class="wire both" d="M470,374 H558"/>
-  <path class="wire both" d="M440,398 V588"/>
+  <path class="wire both" d="M390,308 V348"/>
+  <path class="wire both" d="M355,400 V438"/>
+  <path class="wire both" d="M472,374 H558"/>
+  <path class="wire both" d="M440,400 V588"/>
   <text class="note" x="434" y="520" text-anchor="end">shared range</text>
-  <path class="wire both" d="M120,198 V588"/>
-  <path class="wire both" d="M225,298 V588"/>
+  <path class="wire both" d="M120,200 V588"/>
+  <path class="wire both" d="M225,300 V588"/>
   <path class="cmdl" d="M705,398 V420 M560,420 H820"/>
-  <path class="cmd" d="M560,420 V448"/>
-  <path class="cmd" d="M690,420 V448"/>
-  <path class="cmd" d="M820,420 V448"/>
+  <path class="cmd" d="M560,420 V443"/>
+  <path class="cmd" d="M690,420 V443"/>
+  <path class="cmd" d="M820,420 V443"/>
   <text class="note" x="699" y="414" text-anchor="end">commands</text>
-  <path class="wire both" d="M560,542 V588"/>
-  <path class="wire both" d="M690,542 V588"/>
-  <path class="wire both" d="M820,542 V588"/>
+  <path class="wire both" d="M560,544 V588"/>
+  <path class="wire both" d="M690,544 V588"/>
+  <path class="wire both" d="M820,544 V588"/>
   <path class="rd" d="M590,448 V400"/>
   <path class="rd" d="M720,448 V400"/>
   <path class="rd" d="M850,448 V400"/>
   <path class="count both" d="M612,505 H638"/>
   <path class="count both" d="M742,505 H768"/>
-  <path class="wire both" d="M450,620 V648"/>
+  <path class="wire both" d="M450,622 V648"/>
 
   <!-- ===================== Legend ===================== -->
   <g transform="translate(60,708)">
     <path class="wire" d="M0,0 H34"/>
     <text class="legend" x="42" y="4">data flow (AXI)</text>
-    <path class="cmd" d="M220,0 H254"/>
+    <path class="cmd" d="M220,0 H249"/>
     <text class="legend" x="262" y="4">commands (stores to MMIO)</text>
     <path class="rd" d="M500,0 H534"/>
     <text class="legend" x="542" y="4">DONE reads (loads from MMIO)</text>

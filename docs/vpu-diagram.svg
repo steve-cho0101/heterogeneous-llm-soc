@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 610" width="900" height="610" font-family="'Times New Roman', Times, Georgia, serif">
   <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+    <marker id="arrow" viewBox="0 0 10 10" refX="7.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0,1 L10,5 L0,9 z" fill="#111"/>
     </marker>
-    <marker id="arrow-thick" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
+    <marker id="arrow-thick" viewBox="0 0 10 10" refX="2.7" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
       <path d="M0,1 L10,5 L0,9 z" fill="#111"/>
     </marker>
     <pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
@@ -157,7 +157,7 @@
   <text class="sub" x="570" y="499">beats, strided bytes or one word</text>
 
   <!-- ===================== Wires ===================== -->
-  <path class="cmd" d="M210,78 H258"/>
+  <path class="cmd" d="M210,78 H253"/>
   <path class="wire" d="M460,62 H738"/>
   <text class="note" x="600" y="56" text-anchor="middle">reads</text>
   <path class="wire" d="M800,96 V124 H225 V148"/>
@@ -169,7 +169,7 @@
   <path class="wire" d="M225,220 V278"/>
   <path class="wire" d="M425,220 V278"/>
   <path class="wire" d="M625,220 V278"/>
-  <path class="wire both" d="M710,335 H738"/>
+  <path class="wire both" d="M712,335 H738"/>
   <path class="wire" d="M265,390 V448"/>
   <path class="wire" d="M390,485 H428"/>
   <path class="count" d="M140,485 H112 V335 H138"/>
@@ -186,7 +186,7 @@
   <g transform="translate(60,594)">
     <path class="wire" d="M0,0 H34"/>
     <text class="legend" x="42" y="4">data flow</text>
-    <path class="cmd" d="M130,0 H164"/>
+    <path class="cmd" d="M130,0 H159"/>
     <text class="legend" x="172" y="4">command</text>
     <path class="count" d="M260,0 H294"/>
     <text class="legend" x="302" y="4">pass over the buffers again</text>
