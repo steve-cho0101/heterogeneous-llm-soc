@@ -21,8 +21,10 @@ typedef struct {
     uint32_t exp2_lut, sig_lut;                 // uint32
     uint32_t layers;                            // n_layers x llm_layer_t
     uint32_t scratch, scratch_bytes;            // free area after the image
-    uint32_t pad;
+    uint32_t flags;                             // LLM_ALL_LOGITS
 } llm_header_t;
+
+#define LLM_ALL_LOGITS 1u   // logits at every position; else none for prompt tokens before the last
 
 typedef struct { uint32_t w, m, e; } llm_matrix_t;   // int8 rows (stride A64(cols)); int32 scale pairs per row
 

@@ -208,11 +208,15 @@ static void forward(int token, int pos) {
         matvec(&L->w2, dim, hid, x8, m, e, xb);
         v2(VOP_ADD, x, xb, dim, x);
     }
+}
 
+// x to logits
+static void classify(void) {
+    const int dim = H->dim;
     vrmsnorm(x, H->rms_final, dim, xb);
     quant_x8(xb, dim);
     llm_matrix_t emb = {H->emb_w, H->emb_m, H->emb_e};
-    matvec(&emb, H->vocab, dim, x8, m, e, logits);
+    matvec(&emb, H->vocab, dim, x8, sc, sc + 1, logits);
 }
 
 // The next token, by the VPU; after it, the logits are readable
@@ -285,12 +289,19 @@ static void forward(int token, int pos) {
         matvec(&L->w2, dim, hid, x8, m, e, xb);
         PROF(P_ADD, op_add(x, xb, dim, x));
     }
+}
 
+// x to logits
+static void classify(void) {
+    const int dim = H->dim;
+    int32_t m, e;
     PROF(P_NORM, op_rmsnorm(x, AT(const int32_t *, H->rms_final), dim, xb));
     PROF(P_QUANT, quant(xb, dim, &m, &e));
     llm_matrix_t emb = {H->emb_w, H->emb_m, H->emb_e};
     matvec(&emb, H->vocab, dim, x8, m, e, logits);
 }
+
+static void vsync(void) {}              // the CPU already waited for every result
 
 static int argmax_logits(void) {
     int next;
@@ -382,10 +393,17 @@ void llm_run(void) {
     for (uint32_t pos = 0; pos < steps; pos++) {
         llm_mark(pos);
         forward(token, (int)pos);
-        int best = argmax_logits();      // VPU build: also makes the logits readable
-        llm_mark(0x80000000u | pos);     // the hash is a check, not the model: timed apart
-        PROF(P_HASH, hash_logits(logits, H->vocab));
-        int next = pos + 1 < H->n_prompt ? prompt[pos + 1] : best;
+        const int known = pos + 1 < H->n_prompt;   // the prompt gives the next token
+        int next = known ? prompt[pos + 1] : 0;
+        if (!known || (H->flags & LLM_ALL_LOGITS)) {
+            classify();
+            int best = argmax_logits();  // VPU build: also makes the logits readable
+            llm_mark(0x80000000u | pos); // the hash is a check, not the model: timed apart
+            PROF(P_HASH, hash_logits(logits, H->vocab));
+            if (!known) next = best;
+        } else if (pos + 2 == H->n_prompt) {
+            vsync();                     // prefill ends here: time it to its last result
+        }
         if (next == BOS) break;
         llm_putc(',');
         putu((uint32_t)next);

@@ -22,7 +22,8 @@
 #   make llm-host             the model program (sw/llm) natively, vs the reference
 #   make llm-sim              ... on the SoC in simulation: output vs the reference,
 #                             cycles per token (LLM_MODEL=small|stories15M,
-#                             LLM_STEPS=8, LLM_PROMPT=<text or ids>)
+#                             LLM_STEPS=8, LLM_PROMPT=<text or ids>; LLM_BENCH=1: a
+#                             64-token prompt; LLM_ALL=1: logits at prompt positions too)
 #   make results              cycles per token, three configurations, both models
 #                             (docs/results.md)
 #   make synth                Yosys: cells, SRAM bits and longest path per block
@@ -224,6 +225,17 @@ soc-test: $(SIM_BIN) $(SOC_TESTS:%=$(BUILD)/sw/%.hex) $(SOC_IMG)
 # The model program (sw/llm): CPU only, LLM_NPU=1, LLM_VPU=1 (NPU and VPU)
 # ---------------------------------------------------------------------------
 LLM_MODEL  ?= small
+LLM_ALL    ?= 0
+LLM_BENCH  ?= 0
+# 64 prompt tokens: 63 prefill positions, then 8 with logits
+ifeq ($(LLM_BENCH),1)
+LLM_STEPS  ?= 71
+ifeq ($(LLM_MODEL),small)
+LLM_PROMPT ?= $(shell echo 1 $$(seq 3 65) | tr ' ' ',')
+else
+LLM_PROMPT ?= Once upon a time there was a little girl named Lily. She loved to play outside in the park with her dog Max. One sunny day they found a big red ball under a tree. Lily threw the ball and Max ran to get it. They played all day and then they went home to eat
+endif
+endif
 LLM_STEPS  ?= 8
 ifeq ($(LLM_MODEL),small)
 LLM_PROMPT ?= 1,483,321,351
@@ -234,7 +246,7 @@ LLM_NPU    ?= 0
 LLM_PROF   ?= 0
 LLM_VPU    ?= 0
 # The prompt's hash is in the name, so a new prompt makes a new image
-LLM_NAME   := $(LLM_MODEL)_$(LLM_STEPS)_$(shell printf '%s' '$(LLM_PROMPT)' | shasum | cut -c1-6)
+LLM_NAME   := $(LLM_MODEL)_$(LLM_STEPS)_$(shell printf '%s' '$(LLM_PROMPT)' | shasum | cut -c1-6)$(if $(filter 1,$(LLM_ALL)),_all)
 LLM_ELF    := $(if $(filter 1,$(LLM_VPU)),llm_vpu,$(if $(filter 1,$(LLM_NPU)),llm_npu,llm)$(if $(filter 1,$(LLM_PROF)),_prof))
 LLM_RUN    := $(LLM_NAME)_$(LLM_ELF)
 LLM_IMG    := $(BUILD)/llm/$(LLM_NAME).img
@@ -244,7 +256,8 @@ LLM_HDR    := sw/llm/llm.h sw/llm/ops.h
 $(LLM_IMG): ref/*.py
 	@mkdir -p $(dir $@)
 	$(PYTHON) -m ref.export --model $(LLM_MODEL) --steps $(LLM_STEPS) -o $@ \
-	  $(if $(filter small,$(LLM_MODEL)),--prompt-tokens "$(LLM_PROMPT)",--prompt "$(LLM_PROMPT)")
+	  $(if $(filter small,$(LLM_MODEL)),--prompt-tokens "$(LLM_PROMPT)",--prompt "$(LLM_PROMPT)") \
+	  $(if $(filter 1,$(LLM_ALL)),--all-logits)
 
 $(BUILD)/llm/host: sw/llm/host.c $(LLM_SRC) $(LLM_HDR)
 	@mkdir -p $(dir $@)

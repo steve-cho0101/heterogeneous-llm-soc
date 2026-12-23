@@ -105,7 +105,7 @@ per vector would gain about 1 point (design log, step 2).
 | Softmax | | | max, exp, sum, divide |
 | SiLU and gating | | | SiLU, multiply |
 | Residual add | | | add |
-| Classifier | | int8 matvec (288 x 32000) | |
+| Classifier (not for prompt tokens before the last) | | int8 matvec (288 x 32000) | |
 | Argmax | | | max with index over 32000 logits |
 | Detokenize, loop control | yes | | |
 
@@ -316,7 +316,7 @@ As built:
    test, slow MMIO), and without the one in `soc_wait` the model's tokens
    are wrong. The core's own tests check its side (step 10).
 4. **Small model** (2 layers, random weights) and **stories15M** (8
-   tokens) end to end: tokens and a hash of every logit equal the
+   tokens) end to end: tokens and a hash of the logits equal the
    reference, in all three configurations, under latency 1 to 100, jitter,
    slow writes, a 1-wide core, slow MMIO.
 5. **The core's own tests** and random programs through the SoC, commit
@@ -350,6 +350,8 @@ As built:
     VPU synthesizes (done)
 12. OpenROAD on Nangate45: clock and area per block, the core placed and
     routed; VPU pipelined to the core's clock (done: `scripts/orfs/`)
+13. Prompt tokens before the last skip the classifier; prefill and decode
+    measured apart (done: `LLM_BENCH=1`)
 
 ## Open questions
 

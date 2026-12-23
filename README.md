@@ -9,7 +9,7 @@ stories15M (6 layers, dim 288, vocab 32000) in cycle-accurate simulation
 (Verilator), bit-exact against a Python reference of the same fixed-point
 model.
 
-**323K cycles per token, 301x the core alone**, with the NPU streaming
+**322K cycles per generated token, 301x the core alone**, with the NPU streaming
 weights for 87% of that time; about 405 tokens per second at the core's
 131 MHz in 45 nm (OpenROAD).
 
@@ -48,28 +48,38 @@ Details: [docs/spec.md](docs/spec.md). Decisions and what each step found:
 
 ## Results
 
-Cycles per token, memory latency 30, 8 positions, without the logit hash
-(a check, not the model). From `make results` ([docs/results.md](docs/results.md)).
+Cycles per generated token (decode), memory latency 30, without the logit
+hash (a check, not the model). From `make results` ([docs/results.md](docs/results.md)).
 
 | Model | CPU only | CPU + NPU | CPU + NPU + VPU | Speedup |
 |---|---:|---:|---:|---:|
-| stories15M | 97.0M | 3.94M | **323K** | 301x |
-| small (random, 2 layers) | 1.19M | 336K | 14.1K | 84x |
+| stories15M | 97.1M | 3.95M | **322K** | 301x |
+| small (random, 2 layers) | 1.20M | 338K | 13.7K | 87x |
 
 Where a stories15M token goes (CPU + NPU + VPU):
 
 | | Cycles | |
 |---|---:|---|
-| NPU | 280.7K | 270K beats read: the port is 96% busy while it runs |
+| NPU | 280.6K | 270K beats read: the port is 96% busy while it runs |
 | VPU | 41.1K | load 13.4K, passes 9.2K, divide 8.2K, write acks 6.5K, stores 3.8K |
-| CPU only | 0.9K | issuing commands, reading the token |
+| CPU only | 0.7K | issuing commands, reading the token |
 | Floor | 261K | weight bytes / 64 B per cycle; 237K without row padding |
 
 - The NPU alone takes the matvecs (25x); the CPU then spends 3.7M cycles per
   token on quantize, SiLU, norms and softmax. The VPU takes those.
 - The units never run at the same time: within a token the work is mostly
-  a serial chain. Of the 62K above the floor, 41K is the VPU and 20K is the
+  a serial chain. Of the 61K above the floor, 41K is the VPU and 20K is the
   NPU's own overhead (x, scales, KV cache, pipeline fill).
+
+### Prompt (prefill)
+
+Prompt tokens before the last skip the classifier: the next token is known.
+stories15M, 64-token prompt (`make llm-sim LLM_BENCH=1`), CPU + NPU + VPU:
+
+| | With logits | Without |
+|---|---:|---:|
+| Cycles per prompt token | 324.5K | **154.4K** |
+| Prompt to the first new token, at 131 MHz | 159 ms | **77 ms** |
 
 ## Clock and area (OpenROAD, Nangate45)
 
@@ -83,7 +93,7 @@ built from flip-flops (no SRAM macros), so the NPU and VPU areas are high.
 | VPU | 0.832 mm² | 137 MHz | synthesis with 64-element buffers (`MAX_N 64`); full size with SRAM macros about 0.9 mm² (estimate); 66 MHz before pipelining |
 
 - One clock, set by the core: **about 405 tokens per second** (131 MHz /
-  322.6K cycles).
+  322.4K cycles).
 - The VPU was first at 66 MHz: its multipliers are shared, so timing sees
   every op's worst chain at once (two or three products per cycle for
   NORM and SiLU). Registering every product brought it level with the
@@ -120,7 +130,8 @@ tokens go wrong without the one in `soc_wait`.
 - **Units**: self-checking programs on the SoC: MMIO, ordering rules, copy
   engine, NPU (10 shapes, queued commands, waits, a bad command), VPU (127
   commands, all 9 ops against the C ops).
-- **End to end**: tokens and a hash of every logit equal the reference in
+- **End to end**: tokens and a hash of the logits (`LLM_ALL=1`: at prompt
+  positions too) equal the reference in
   all three configurations, with memory latency 1 to 100, jitter, slow
   writes, a 1-wide core and slow MMIO.
 - **Core**: its test programs and random programs through the SoC, commit
@@ -134,11 +145,13 @@ tokens go wrong without the one in `soc_wait`.
 - **Physical design**: only the core is laid out, with default settings
   (it misses its 7.5 ns target by 0.15 ns); one corner; no SRAM macros.
 - **Row padding**: weight rows are padded to 64 bytes (288 -> 320), 9% of
-  the weight traffic; removing it needs the NPU to realign rows.
+  the weight traffic. The array idles for the padding too, so removing it
+  needs a new schedule (a column starts its next row mid-beat), not only
+  packed rows.
 - **Overlap**: finer waits could run RoPE and attention on the VPU while the
   NPU streams the next matrix.
 - **Matmul mode** (prompt processing with weight reuse): the prompt goes one
-  token at a time, as in llama2.c.
+  token at a time.
 
 ## Layout
 
@@ -169,7 +182,7 @@ make llm-sim LLM_VPU=1 LLM_MODEL=stories15M MAX_CYCLES=20000000   # NPU + VPU, ~
 make llm-sim LLM_NPU=1 LLM_MODEL=stories15M MAX_CYCLES=60000000   # NPU only
 make llm-sim LLM_MODEL=stories15M LLM_STEPS=2 MAX_CYCLES=600000000   # CPU only
 make llm-sim LLM_NPU=1 LLM_PROF=1 ...   # NPU build, CPU time per kind of op
-make results                    # all three configurations, both models (~20 min)
+make results                    # all three configurations, both models (~11 min)
 
 make soc-test                   # MMIO, copy engine, ordering rules, NPU, VPU
 make soc-test MMIO_LAT=60       # slow MMIO reads: stale reads without the dependency

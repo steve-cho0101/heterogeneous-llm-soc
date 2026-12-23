@@ -1,5 +1,6 @@
 """The model program (sw/llm), built natively, against the Python reference:
-same tokens and the same hash of every logit."""
+same tokens and the same hash of the logits, with and without them at prompt
+positions."""
 
 import pathlib
 import subprocess
@@ -25,9 +26,10 @@ def host():
 
 def run(host, name, qm, prompt, steps):
     img = OUT / f"{name}.img"
-    img.write_bytes(export.build(qm, prompt, steps))
-    out = subprocess.run([str(host), str(img)], capture_output=True, text=True, check=True).stdout
-    assert out == export.expected(qm, prompt, steps)
+    for all_logits in (False, True):
+        img.write_bytes(export.build(qm, prompt, steps, all_logits))
+        out = subprocess.run([str(host), str(img)], capture_output=True, text=True, check=True).stdout
+        assert out == export.expected(qm, prompt, steps, all_logits)
 
 
 def test_small(host):

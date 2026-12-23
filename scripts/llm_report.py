@@ -5,8 +5,9 @@
 
 The log has "MARK <pos> <cycle> <counter>=<n> ..." at the start of
 each position, "MARK <0x80000000 | pos> ..." where the logit hash (a check,
-not the model) starts, and "MARK -1 ..." at the end (sw/llm/model.c). Cycles
-per token are reported with and without the hash. The console has the tokens and
+not the model) starts, and "MARK -1 ..." at the end (sw/llm/model.c). Prompt
+positions without logits have no hash mark: they are prefill, the rest
+decode. Cycles per token are given for each, without the hash. The console has the tokens and
 logit hash, which must equal the expected file (ref/export.py). With a
 tokenizer, the tokens are also printed as text.
 """
@@ -30,27 +31,26 @@ def main() -> None:
             marks.append((int(f[1]), int(f[2]), busy))
     ok = out == want
     print("output matches the reference" if ok else f"MISMATCH\n  sim: {out!r}\n  ref: {want!r}")
-    # Position starts (>= 0), hash starts (< -1), the end (-1)
-    starts = [m for m in marks if m[0] >= 0 or m[0] == -1]
-    if len(starts) >= 2:
-        per = [b[1] - a[1] for a, b in zip(starts, starts[1:])]
-        n = len(per)
-        print(f"{n} positions: {sum(per)} cycles, {sum(per) / n:.0f} per token "
-              f"(first {per[0]}, last {per[-1]})")
-        hashes = [b[1] - a[1] for a, b in zip(marks, marks[1:]) if a[0] < -1]
-        if hashes:
-            model = sum(per) - sum(hashes)
-            print(f"  without the logit hash (a check): {model / n:.0f} per token; "
-                  f"hash {sum(hashes) / n:.0f}")
-        # Counters over the model's time (position start to hash start, if timed)
-        spans = [(a, b) for a, b in zip(marks, marks[1:]) if a[0] >= 0 and (b[0] < -1 or not hashes)]
-        per_tok = {k: sum(b[2][k] - a[2][k] for a, b in spans) / n for k in starts[0][2]}
+    # Spans of model time: from a position's start to its hash (decode) or to
+    # the next position (prefill, no logits)
+    starts = [m for m in marks if m[0] >= -1]
+    spans = [(a, b) for a, b in zip(marks, marks[1:]) if a[0] >= 0]
+    phases = (("prefill", [s for s in spans if s[1][0] >= -1]),
+              ("decode", [s for s in spans if s[1][0] < -1]))
+    for name, sp in phases:
+        if not sp:
+            continue
+        n = len(sp)
+        print(f"{name}: {n} positions, {sum(b[1] - a[1] for a, b in sp) / n:.0f} cycles per token")
         for k, what in (("npu_busy", "NPU busy"), ("vpu_busy", "VPU busy"), ("both_busy", "both busy"),
-                        ("idle", "both idle (CPU only)"), ("npu_beats", "NPU read beats")):
-            if per_tok.get(k):
-                print(f"  {what} {per_tok[k]:.0f} {'per token' if k == 'npu_beats' else 'cycles per token'}")
+                        ("idle", "both idle"), ("npu_beats", "NPU read beats")):
+            v = sum(b[2][k] - a[2][k] for a, b in sp) / n
+            if v:
+                print(f"  {name} {what} {v:.0f}")
+    if phases[0][1] and phases[1][1]:        # the prompt, up to its first new token's logits
+        print(f"first token: {phases[1][1][0][1][1] - marks[0][1]} cycles")
     if prof and len(marks) >= 2:
-        n = len(marks) - 1
+        n = len(starts) - 1
         total = starts[-1][1] - starts[0][1]
         print("  profile, cycles per token:")
         for _, kind, cyc in sorted(prof, key=lambda p: -int(p[2])):

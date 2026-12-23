@@ -68,7 +68,7 @@ def scratch_bytes(c: M.Config) -> int:
     return a64(k) + a64(vt) + scales + a64(4 * c.vocab_size) + vec
 
 
-def build(qm: QModel, prompt: list[int], steps: int) -> bytes:
+def build(qm: QModel, prompt: list[int], steps: int, all_logits: bool = False) -> bytes:
     c = qm.cfg
     img = Image()
     emb = put_matrix(img, qm.embedding)
@@ -92,7 +92,7 @@ def build(qm: QModel, prompt: list[int], steps: int) -> bytes:
               F.LOG2E, F.INV127[0], F.INV127[1], F.RMS_EPS, P_ROW[0], P_ROW[1], P_FRAC,
               F.EXP2_BITS, F.SIG_RANGE, F.SIG_STEP_BITS,
               emb[0], emb[1], emb[2], rms_final, cos, sin, exp2, sig, layers_off,
-              scratch, scratch_bytes(c), 0]
+              scratch, scratch_bytes(c), int(all_logits)]
     assert len(header) == HEADER_WORDS
     img.buf[:4 * HEADER_WORDS] = struct.pack(f"<{HEADER_WORDS}I", *header)
     return bytes(img.buf)
@@ -104,8 +104,9 @@ def fnv1a(h: int, data: bytes) -> int:
     return h
 
 
-def expected(qm: QModel, prompt: list[int], steps: int) -> str:
-    """What the C program prints: the tokens, and FNV-1a of every logit."""
+def expected(qm: QModel, prompt: list[int], steps: int, all_logits: bool = False) -> str:
+    """What the C program prints: the tokens, and FNV-1a of every logit it
+    computes (none for prompt tokens before the last, unless all_logits)."""
     from .fixed_model import FixedModel
     from .run import generate
     net = FixedModel(qm)
@@ -114,7 +115,8 @@ def expected(qm: QModel, prompt: list[int], steps: int) -> str:
 
     def forward(token, pos):
         logits = fwd(token, pos)
-        h[0] = fnv1a(h[0], logits.astype("<i4").tobytes())
+        if all_logits or pos >= len(prompt) - 1:
+            h[0] = fnv1a(h[0], logits.astype("<i4").tobytes())
         return logits
 
     net.forward = forward
@@ -128,6 +130,7 @@ def main() -> None:
     p.add_argument("--prompt", help="text (stories15M)")
     p.add_argument("--prompt-tokens", help="comma-separated token ids")
     p.add_argument("--steps", type=int, default=8)
+    p.add_argument("--all-logits", action="store_true", help="logits at prompt positions too")
     p.add_argument("-o", "--out", type=pathlib.Path, required=True)
     a = p.parse_args()
 
@@ -140,9 +143,9 @@ def main() -> None:
     else:
         prompt = [1]
     a.out.parent.mkdir(parents=True, exist_ok=True)
-    data = build(qm, prompt, a.steps)
+    data = build(qm, prompt, a.steps, a.all_logits)
     a.out.write_bytes(data)
-    a.out.with_suffix(".expected").write_text(expected(qm, prompt, a.steps))
+    a.out.with_suffix(".expected").write_text(expected(qm, prompt, a.steps, a.all_logits))
     print(f"{a.out}: {len(data)} bytes, sha256 {hashlib.sha256(data).hexdigest()[:16]}")
 
 

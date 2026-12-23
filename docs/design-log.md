@@ -604,3 +604,28 @@ Decisions as they were made: problem, options, choice, result.
 - One SoC clock, set by the core: 130.8 MHz / 322.6K cycles = **about 405
   tokens per second** (stories15M, memory latency 30 cycles).
 - Without pipelining the VPU would have set it: about 66 MHz, 205 tokens/s.
+
+## Step 13: no logits for known prompt tokens
+
+- **Problem**: the prompt ran like generation: logits after every token,
+  though the next prompt token is already known. The classifier is 160K of a
+  token's 261K weight beats.
+- **Choice**: only the last prompt token and the generated ones compute
+  logits (`classify` split from `forward`). No hardware change; first half
+  of faster prefill, and the baseline for matmul mode.
+- **Checking**: the logit hash no longer covers prompt positions, so an
+  image flag (`LLM_ALL=1`) still computes them all. Wrong prefill also shows
+  in later logits, through the KV cache.
+- **Reports**: prefill and decode apart; `LLM_BENCH=1` is a 64-token prompt.
+  Averages before this step mixed both kinds of position (same work then).
+
+| stories15M, 64-token prompt, NPU + VPU | Before | Now |
+|---|---:|---:|
+| Prefill, cycles per token | 324.5K | **154.4K** (2.1x) |
+| ... NPU busy / VPU busy | | 117.5K / 36.6K |
+| Prompt to the first new token | 20.8M (159 ms) | 10.1M (77 ms) |
+
+- Times at the core's 130.8 MHz. Decode is unchanged.
+- Tests: outputs match, with and without prompt logits, on the host and the
+  SoC; small model (NPU, VPU, 64-token prompt) and soc-test in five
+  configurations.
