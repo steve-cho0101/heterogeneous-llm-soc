@@ -575,3 +575,74 @@ Decisions as they were made: problem, options, choice, result.
 - The rest, +1.3K: a cycle per pass, store and load (the SRAM read, the
   last row) and softmax's exp (also a LUT pass).
 - Sharing the multipliers changed no cycle count (same 320,669).
+
+## Step 12: OpenROAD (Nangate45), VPU pipelined to the core's clock
+
+- **Problem**: all results were in cycles; the clock was unknown. Yosys
+  gate levels (core 153, VPU 359) do not give a frequency.
+- **Choice**: OpenROAD-flow-scripts (Docker image, amd64 under Rosetta) on
+  Nangate45, the open 45 nm library: each block synthesized and timed; the
+  core placed and routed to GDS. `scripts/orfs/run.sh`, `scripts/orfs/sta.tcl`.
+  Typical corner; SRAMs as flip-flops (Nangate45 has only fixed-size
+  fake SRAM macros). Layout only for the core: the goal is the clock, not
+  physical design.
+
+### Before pipelining (synthesis, typical corner)
+
+| Block | Area (µm²) | Min period | fmax | Longest path |
+|---|---:|---:|---:|---|
+| core_top | 454K | 7.34 ns | 136 MHz | CDB arbiter -> LSQ |
+| npu | 625K | 3.45 ns | 290 MHz | shift -> product register |
+| vpu (MAX_N 64) | 804K | 15.24 ns | 66 MHz | buffer read -> QMAX serial max -> divider start |
+
+### VPU pipelining
+
+- **Why it was slow**: the multipliers are shared, so static timing sees
+  every op's worst input mux, product and result logic in one path, even
+  though one op runs at a time. Chains: NORM and SiLU multiplied two or
+  three times per cycle; pass ends fed the last row's sums straight into
+  the divider; MAX/QMAX were 16-lane serial chains; LUT lane indices were
+  32-bit arithmetic on the step counter (`(lstep - k) * LP + p`).
+- **Options**: (a) leave it, SoC clock set by the VPU; (b) a separate VPU
+  clock (a second clock domain, CDC on every port); (c) pipeline the VPU.
+- **Choice: (c)**, in two rounds:
+
+| | Round 1 | Round 2 |
+|---|---|---|
+| Change | a register between chained products (NORM, LUT finish in 3 stages); pass ends a cycle later, from registered sums; max trees | every product registered (passes: multiply, then finish and write); LUT groups and lane-valid masks as registers; LUT row written from `yrow` |
+| Min period | 9.62 ns (104 MHz) | **7.32 ns (137 MHz)** |
+| Area | 804K µm² | 832K µm² (flip-flops 18% -> 19%) |
+| stories15M cycles/token | 322.1K | 322.6K |
+
+- Costs: NORM reads a row every other cycle (its second product reuses the
+  product registers); a LUT row takes 7 steps instead of 5; each pass ends
+  2 cycles later. +1.9K cycles per token (+0.6%), VPU busy 39.1K -> 41.1K.
+- ADD and MULSC reuse the product registers for their sum and shift.
+- The VPU's longest paths are now the SS sum, SiLU's x * sigmoid and
+  NORM's second product (7.3 ns), level with the core.
+
+### Core place and route (CLOCK_PERIOD 7.5, 40% utilization)
+
+| | |
+|---|---|
+| Achieved | 7.65 ns, **130.8 MHz** (42 paths miss 7.5 ns by up to 0.15 ns) |
+| Standard cells | 0.456 mm² (die 1.14 mm²) |
+| Power | 70 mW (default activity) |
+| Checks | 0 routing DRC errors, 0 hold violations, 68 max-capacitance warnings |
+| Runtime | 76 minutes (synthesis 22) |
+
+- Layout cost about 4% (136 -> 131 MHz).
+
+### Tests
+
+| Check | Result |
+|---|---|
+| lint | 0 warnings (the slot-2 ordering waiver is gone) |
+| soc-test, small model (VPU build), five configurations | pass, outputs match |
+| stories15M, NPU + VPU | output matches |
+
+### Result
+
+- One SoC clock, set by the core: 130.8 MHz / 322.6K cycles = **about 405
+  tokens per second** (stories15M, memory latency 30 cycles).
+- Without pipelining the VPU would have set it: about 66 MHz, 205 tokens/s.

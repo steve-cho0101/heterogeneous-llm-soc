@@ -9,8 +9,9 @@ stories15M (6 layers, dim 288, vocab 32000) in cycle-accurate simulation
 (Verilator), bit-exact against a Python reference of the same fixed-point
 model.
 
-**321K cycles per token, 302x the core alone**, with the NPU streaming
-weights for 88% of that time.
+**323K cycles per token, 301x the core alone**, with the NPU streaming
+weights for 87% of that time; about 405 tokens per second at the core's
+131 MHz in 45 nm (OpenROAD).
 
 ```
 prompt "Once upon a time" -> "Once upon a time, there was a"
@@ -52,23 +53,41 @@ Cycles per token, memory latency 30, 8 positions, without the logit hash
 
 | Model | CPU only | CPU + NPU | CPU + NPU + VPU | Speedup |
 |---|---:|---:|---:|---:|
-| stories15M | 97.0M | 3.94M | **321K** | 302x |
-| small (random, 2 layers) | 1.19M | 336K | 13.8K | 86x |
+| stories15M | 97.0M | 3.94M | **323K** | 301x |
+| small (random, 2 layers) | 1.19M | 336K | 14.1K | 84x |
 
 Where a stories15M token goes (CPU + NPU + VPU):
 
 | | Cycles | |
 |---|---:|---|
 | NPU | 280.7K | 270K beats read: the port is 96% busy while it runs |
-| VPU | 39.1K | load 13.4K, divide 7.8K, passes 7.2K, write acks 6.5K, stores 3.8K |
+| VPU | 41.1K | load 13.4K, passes 9.2K, divide 8.2K, write acks 6.5K, stores 3.8K |
 | CPU only | 0.9K | issuing commands, reading the token |
 | Floor | 261K | weight bytes / 64 B per cycle; 237K without row padding |
 
 - The NPU alone takes the matvecs (25x); the CPU then spends 3.7M cycles per
   token on quantize, SiLU, norms and softmax. The VPU takes those.
 - The units never run at the same time: within a token the work is mostly
-  a serial chain. Of the 60K above the floor, 39K is the VPU and 20K is the
+  a serial chain. Of the 62K above the floor, 41K is the VPU and 20K is the
   NPU's own overhead (x, scales, KV cache, pipeline fill).
+
+## Clock and area (OpenROAD, Nangate45)
+
+Open 45 nm library, typical corner, `scripts/orfs/run.sh`. SRAMs counted
+as flip-flops.
+
+| Block | Area | Clock | |
+|---|---:|---:|---|
+| Core | 0.456 mm² | **131 MHz** | placed and routed (GDS); 136 MHz before layout |
+| NPU | 0.625 mm² | 290 MHz | synthesis |
+| VPU | 0.832 mm² | 137 MHz | synthesis; 66 MHz before pipelining |
+
+- One clock, set by the core: **about 405 tokens per second** (131 MHz /
+  322.6K cycles).
+- The VPU was first at 66 MHz: its multipliers are shared, so timing sees
+  every op's worst chain at once (two or three products per cycle for
+  NORM and SiLU). Registering every product brought it level with the
+  core for +0.6% cycles ([design log](docs/design-log.md), step 12).
 
 ## Interfacing with an out-of-order core
 
@@ -108,12 +127,10 @@ tokens go wrong without the one in `soc_wait`.
 ## Not done
 
 - **FPGA (AWS F2)**: planned in the spec (one clock, `sh_ddr`, a host
-  program), not built. The clock and real DDR bandwidth are unknown, so all
-  results are in cycles.
-- **VPU timing and size**: it synthesizes (`scripts/synth.py --only vpu`),
-  but its longest path is 359 gate levels (argmax's 16-lane serial compare;
-  the core's is 153), and at about 480K cells it is the largest block: 16
-  lanes of 64-bit shifts, saturation and multipliers.
+  program), not built. Real DDR bandwidth is unknown: results assume a
+  memory latency of 30 cycles and one 64-B beat per cycle.
+- **Physical design**: only the core is laid out, with default settings
+  (it misses its 7.5 ns target by 0.15 ns); one corner; no SRAM macros.
 - **Row padding**: weight rows are padded to 64 bytes (288 -> 320), 9% of
   the weight traffic; removing it needs the NPU to realign rows.
 - **Overlap**: finer waits could run RoPE and attention on the VPU while the

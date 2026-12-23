@@ -162,11 +162,13 @@ alignment), makes one or more passes over them, and writes the result
 
 - **Buffers**: SRAMs of 64-byte rows, one read and one write port each
   (`rtl/sram.sv`). Loads rotate each beat against the one before; a pass
-  reads a row (16 lanes) per cycle and computes it the next.
+  reads a row (16 lanes) per cycle, multiplies it the next and finishes and
+  writes it the cycle after (NORM: a row every other cycle).
 - **LUTs** (softmax exp, SiLU): 4 lookups per cycle; the LUT buffer has one
   copy per lookup, in even and odd rows, so words idx and idx + 1 are one
-  read of each.
-- **Lanes**: two 33 x 33 multipliers each, shared by every op.
+  read of each. Three finish stages; 7 cycles per row.
+- **Lanes**: two 33 x 33 multipliers each, shared by every op; every
+  product goes to a register (step 12: the VPU's clock matches the core's).
 
 | Op | Command | Arguments | Does |
 |---|---|---|---|
@@ -346,14 +348,16 @@ As built:
     head, FENCE; router and dependency tricks removed (done)
 11. VPU buffers as single-port SRAMs, multipliers shared across ops: the
     VPU synthesizes (done)
+12. OpenROAD on Nangate45: clock and area per block, the core placed and
+    routed; VPU pipelined to the core's clock (done: `scripts/orfs/`)
 
 ## Open questions
 
 For the FPGA (step 8, not done):
 
-- **SoC clock**: the core's critical path is long (153 gate levels in
-  Yosys), the VPU's longer (359: argmax's serial compare); the FPGA clock
-  is unknown until Vivado reports it.
+- **SoC clock**: in 45 nm (step 12) the core and VPU both reach about
+  137 MHz before layout, the NPU 290 MHz; the FPGA clock is unknown until
+  Vivado reports it.
 - **DDR bandwidth**: one beat per cycle needs about latency-many reads in
   flight. The memory model takes 64 (`MEM_QUEUE`); with 16 the NPU got half
   the bandwidth (step 5). What the F2 DDR path sustains is unknown.

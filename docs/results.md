@@ -8,7 +8,7 @@ CPU only: cycles when neither unit had a command.
 |---|---|---:|---:|---:|---:|---:|---|
 | small | CPU only | 1,189.3K | 1x | – | – | 1,189.3K | matches |
 | small | CPU + NPU | 336.4K | 4x | 5.4K | – | 331.1K | matches |
-| small | CPU + NPU + VPU | 13.8K | 86x | 5.4K | 7.5K | 0.8K | matches |
+| small | CPU + NPU + VPU | 14.1K | 84x | 5.4K | 7.8K | 0.8K | matches |
 | stories15M | CPU only | 97,000.2K | 1x | – | – | 97,000.2K | matches |
 | stories15M | CPU + NPU | 3,935.5K | 25x | 280.4K | – | 3,655.0K | matches |
-| stories15M | CPU + NPU + VPU | 320.7K | 302x | 280.7K | 39.1K | 0.9K | matches |
+| stories15M | CPU + NPU + VPU | 322.6K | 301x | 280.7K | 41.1K | 0.9K | matches |
