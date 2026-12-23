@@ -14,7 +14,8 @@
 // an NPU result after soc_wait() (it ends with a fence), and fences before a
 // matvec that reads what it wrote (sw/common/soc.h). Without LLM_NPU the small vectors are
 // in .bss (cached) and op_matvec does the work: the CPU-only baseline. With
-// LLM_VPU as well, the element-wise ops run on the VPU too.
+// LLM_VPU as well, the element-wise ops run on the VPU too, and the prompt goes
+// NB tokens at a time: they share the matrices, so one MATMUL does NB matvecs.
 
 #include "llm.h"
 #include "ops.h"
@@ -24,6 +25,7 @@
 #define MAX_SEQ    256
 #define MAX_HEADS  8
 #define BOS        1
+#define VEC        (4 * MAX_HIDDEN)    // bytes per vector in the scratch area; token t's copy: t * VEC further
 
 static const llm_header_t *H;
 
@@ -59,14 +61,26 @@ static uint32_t npu_n;                  // NPU commands issued
 static uint32_t vpu_n;                  // VPU commands issued
 typedef const int32_t *vs_t;            // vector scale: where it is
 
-static void mv(const int8_t *w, int ws, int rows, int cols, const int8_t *in,
+// A layer's code must fit the 4 KiB direct-mapped I-cache, or the units wait for
+// commands: helpers stay out of line, forward is one function built for size
+#define NOINLINE __attribute__((noinline))
+#define SMALL    __attribute__((noinline, optimize("Os")))
+#define NB NPU_BANKS                    // tokens per batch
+static int bn;                          // tokens in this batch
+
+// One matrix times each token's vector (scales vm[t], ve[t])
+NOINLINE static void mv(const int8_t *w, int ws, int rows, int cols, const int8_t *in,
                const int32_t *rm, const int32_t *re, int ss, vs_t vm, vs_t ve, int32_t *out) {
-    soc_matvec(w, (uint32_t)ws, (uint32_t)rows, (uint32_t)cols, in, rm, re, (uint32_t)ss,
-               vm, ve, out, UNIT_VPU, vpu_n);
+    if (bn == 1)
+        soc_matvec(w, (uint32_t)ws, (uint32_t)rows, (uint32_t)cols, in, rm, re, (uint32_t)ss,
+                   vm, ve, out, UNIT_VPU, vpu_n);
+    else
+        soc_matmul(w, (uint32_t)ws, (uint32_t)rows, (uint32_t)cols, in, VEC, (uint32_t)bn, rm, re,
+                   (uint32_t)ss, vm, ve, out, VEC, UNIT_VPU, vpu_n);
     npu_n++;
 }
 
-static void vcmd(uint32_t op, const uint32_t *arg, uint32_t nargs) {
+NOINLINE static void vcmd(uint32_t op, const uint32_t *arg, uint32_t nargs) {
     soc_cmd(UNIT_VPU, op, UNIT_NPU, npu_n, arg, nargs);
     vpu_n++;
 }
@@ -90,8 +104,12 @@ static void mv(const int8_t *w, int ws, int rows, int cols, const int8_t *in,
 #define mv op_matvec
 typedef int32_t vs_t;
 #endif
+#ifndef NB
+#define NB 1
+#define NOINLINE
+#endif
 
-static void matvec(const llm_matrix_t *mat, int rows, int cols, const int8_t *in,
+NOINLINE static void matvec(const llm_matrix_t *mat, int rows, int cols, const int8_t *in,
                    vs_t vm, vs_t ve, int32_t *out) {
     mv(AT(const int8_t *, mat->w), (int)A64(cols), rows, cols, in, AT(const int32_t *, mat->m),
        AT(const int32_t *, mat->e), 1, vm, ve, out);
@@ -108,31 +126,33 @@ static void hash_logits(const int32_t *l, int n) {
 }
 
 #ifdef LLM_VPU
-static int32_t *sc;                     // values the VPU writes for the CPU (scales, the token)
-static int32_t *qsm, *qse;              // q's scale per head
+// Values the VPU writes: scales per token (m and e apart, as the NPU reads
+// them), and the token for the CPU
+static int32_t *x8m, *x8e;              // [NB]        x8's scale
+static int32_t *p8m, *p8e;              // [NB]        p8's
+static int32_t *qsm, *qse;              // [head][NB]  q's, per head
+static int32_t *best;
 
 #define P SOC_PTR
 
-// Quantize to x8; its scale goes to sc[0], sc[1], where the next matvecs read it
-static void quant_x8(const int32_t *in, int n) {
-    uint32_t a[] = {P(in), (uint32_t)n, (uint32_t)n, P(x8), 1, 0, P(sc), P(sc + 1), 0,
-                    (uint32_t)H->inv127_m, (uint32_t)H->inv127_e};
-    vcmd(VOP_QUANTIZE, a, 11);
-}
-
-static void vquant(const int32_t *in, int n, int group, const void *q, int es, int gs,
+NOINLINE static void vquant(const int32_t *in, int n, int group, const void *q, int es, int gs,
                    const int32_t *sm, const int32_t *se, int sgs) {
     uint32_t a[] = {P(in), (uint32_t)n, (uint32_t)group, P(q), (uint32_t)es, (uint32_t)gs, P(sm), P(se),
                     (uint32_t)sgs, (uint32_t)H->inv127_m, (uint32_t)H->inv127_e};
     vcmd(VOP_QUANTIZE, a, 11);
 }
 
-static void vrmsnorm(const int32_t *in, uint32_t w, int n, int32_t *out) {
+// Token t's x8; the next matmuls read its scale
+static void quant_x8(const int32_t *in, int n, int t) {
+    vquant(in, n, n, x8 + t * VEC, 1, 0, x8m + t, x8e + t, 0);
+}
+
+NOINLINE static void vrmsnorm(const int32_t *in, uint32_t w, int n, int32_t *out) {
     uint32_t a[] = {P(in), P(AT(const int32_t *, w)), (uint32_t)n, P(out), (uint32_t)H->rms_eps};
     vcmd(VOP_RMSNORM, a, 5);
 }
 
-static void v2(uint32_t op, const int32_t *in0, const int32_t *in1, int n, int32_t *out) {
+NOINLINE static void v2(uint32_t op, const int32_t *in0, const int32_t *in1, int n, int32_t *out) {
     uint32_t a[] = {P(in0), P(in1), (uint32_t)n, P(out)};
     if (op == VOP_SILU) {
         uint32_t b[] = {P(in0), P(in1), (uint32_t)n, P(out), P(AT(const uint32_t *, H->sig_lut)),
@@ -141,18 +161,23 @@ static void v2(uint32_t op, const int32_t *in0, const int32_t *in1, int n, int32
     } else vcmd(op, a, 4);
 }
 
-static void forward(int token, int pos) {
+// Token t's copy of an int32 vector
+#define V(p, t) ((p) + (t) * (VEC / 4))
+#define EACH(t) for (int t = 0; t < n; t++)
+
+// n tokens (at most NB) at positions pos, pos + 1, ... Each layer finishes for
+// all of them before the next: the K and V rows of the whole batch are in the
+// cache before any token's attention, which reads only its own past.
+SMALL static void forward(const int32_t *token, int pos, int n) {
     const int dim = H->dim, hid = H->hidden, nh = H->n_heads, hs = dim / nh, seq = H->seq_len;
     const int hsp = (int)A64(hs);
     const llm_layer_t *layers = AT(const llm_layer_t *, H->layers);
-    const int32_t *cos = AT(const int32_t *, H->rope_cos) + pos * (hs / 2);
-    const int32_t *sin = AT(const int32_t *, H->rope_sin) + pos * (hs / 2);
-    vs_t m = sc, e = sc + 1;            // x8's scale
+    bn = n;
 
-    {
-        uint32_t a[] = {P(AT(const int8_t *, H->emb_w) + token * A64(dim)), (uint32_t)dim,
-                        (uint32_t)AT(const int32_t *, H->emb_m)[token],
-                        (uint32_t)AT(const int32_t *, H->emb_e)[token], P(x)};
+    EACH(t) {
+        uint32_t a[] = {P(AT(const int8_t *, H->emb_w) + token[t] * A64(dim)), (uint32_t)dim,
+                        (uint32_t)AT(const int32_t *, H->emb_m)[token[t]],
+                        (uint32_t)AT(const int32_t *, H->emb_e)[token[t]], P(V(x, t))};
         vcmd(VOP_DEQUANT, a, 5);
     }
 
@@ -162,69 +187,87 @@ static void forward(int token, int pos) {
         int32_t *kml = k_m + l * nh * seq, *kel = k_e + l * nh * seq;
         int32_t *vml = v_m + l * nh * seq, *vel = v_e + l * nh * seq;
 
-        vrmsnorm(x, L->rms_att, dim, xb);
-        quant_x8(xb, dim);
-        matvec(&L->wq, dim, dim, x8, m, e, q);
-        matvec(&L->wk, dim, dim, x8, m, e, k);
-        matvec(&L->wv, dim, dim, x8, m, e, v);
-        for (int i = 0; i < 2; i++) {
-            int32_t *t = i ? k : q;
-            uint32_t a[] = {P(t), P(cos), P(sin), (uint32_t)dim, (uint32_t)hs, P(t)};
-            vcmd(VOP_ROPE, a, 6);
+        EACH(t) {
+            vrmsnorm(V(x, t), L->rms_att, dim, V(xb, t));
+            quant_x8(V(xb, t), dim, t);
         }
-        // Per head: K rows, V^T columns (strided bytes), q (its scales per head)
-        vquant(k, dim, hs, Kl + pos * hsp, 1, seq * hsp, kml + pos, kel + pos, 4 * seq);
-        vquant(v, dim, hs, VTl + pos, seq, hs * seq, vml + pos, vel + pos, 4 * seq);
-        vquant(q, dim, hs, q8, 1, hsp, qsm, qse, 4);
+        matvec(&L->wq, dim, dim, x8, x8m, x8e, q);
+        matvec(&L->wk, dim, dim, x8, x8m, x8e, k);
+        matvec(&L->wv, dim, dim, x8, x8m, x8e, v);
+        EACH(t) {
+            const int pt = pos + t;
+            const int32_t *cos = AT(const int32_t *, H->rope_cos) + pt * (hs / 2);
+            const int32_t *sin = AT(const int32_t *, H->rope_sin) + pt * (hs / 2);
+            for (int i = 0; i < 2; i++) {
+                int32_t *u = V(i ? k : q, t);
+                uint32_t a[] = {P(u), P(cos), P(sin), (uint32_t)dim, (uint32_t)hs, P(u)};
+                vcmd(VOP_ROPE, a, 6);
+            }
+            // Per head: K rows, V^T columns (strided bytes), q (its scales per head)
+            vquant(V(k, t), dim, hs, Kl + pt * hsp, 1, seq * hsp, kml + pt, kel + pt, 4 * seq);
+            vquant(V(v, t), dim, hs, VTl + pt, seq, hs * seq, vml + pt, vel + pt, 4 * seq);
+            vquant(V(q, t), dim, hs, q8 + t * VEC, 1, hsp, qsm + t, qse + t, 4 * NB);
+        }
 
+        // Matvecs run to the batch's last position. Token t uses its first
+        // pos + t + 1 scores; past those its p8 is zero (llm_run clears it,
+        // and a slot's length only grows), so later tokens' V count nothing.
+        const int len = pos + n;
         for (int h = 0; h < nh; h++) {
-            mv(Kl + h * seq * hsp, hsp, pos + 1, hs, q8 + h * hsp, kml + h * seq, kel + h * seq, 1,
-               qsm + h, qse + h, s);
-            {
-                uint32_t a[] = {P(s), (uint32_t)(pos + 1), P(p), P(AT(const uint32_t *, H->exp2_lut)),
-                                (uint32_t)H->log2e, H->exp2_bits};
-                vcmd(VOP_SOFTMAX, a, 6);
+            mv(Kl + h * seq * hsp, hsp, len, hs, q8 + h * hsp, kml + h * seq, kel + h * seq, 1,
+               qsm + h * NB, qse + h * NB, s);
+            EACH(t) {
+                const int m = pos + t + 1;
+                {
+                    uint32_t a[] = {P(V(s, t)), (uint32_t)m, P(p), P(AT(const uint32_t *, H->exp2_lut)),
+                                    (uint32_t)H->log2e, H->exp2_bits};
+                    vcmd(VOP_SOFTMAX, a, 6);
+                }
+                {
+                    uint32_t a[] = {P(p), P(vml + h * seq), P(vel + h * seq), (uint32_t)m,
+                                    (uint32_t)H->p_frac, P(pv)};
+                    vcmd(VOP_MULSC, a, 6);
+                }
+                vquant(pv, m, m, p8 + t * VEC, 1, 0, p8m + t, p8e + t, 0);
             }
-            {
-                uint32_t a[] = {P(p), P(vml + h * seq), P(vel + h * seq), (uint32_t)(pos + 1),
-                                (uint32_t)H->p_frac, P(pv)};
-                vcmd(VOP_MULSC, a, 6);
-            }
-            vquant(pv, pos + 1, pos + 1, p8, 1, 0, sc + 2, sc + 3, 0);
-            mv(VTl + h * hs * seq, seq, hs, pos + 1, p8, &H->p_row_m, &H->p_row_e, 0,
-               sc + 2, sc + 3, att + h * hs);
+            mv(VTl + h * hs * seq, seq, hs, len, p8, &H->p_row_m, &H->p_row_e, 0,
+               p8m, p8e, att + h * hs);
         }
 
-        quant_x8(att, dim);
-        matvec(&L->wo, dim, dim, x8, m, e, xb);
-        v2(VOP_ADD, x, xb, dim, x);
-
-        vrmsnorm(x, L->rms_ffn, dim, xb);
-        quant_x8(xb, dim);
-        matvec(&L->w1, hid, dim, x8, m, e, h1);
-        matvec(&L->w3, hid, dim, x8, m, e, h3);
-        v2(VOP_SILU, h1, h3, hid, g);
-        quant_x8(g, hid);
-        matvec(&L->w2, dim, hid, x8, m, e, xb);
-        v2(VOP_ADD, x, xb, dim, x);
+        EACH(t) quant_x8(V(att, t), dim, t);
+        matvec(&L->wo, dim, dim, x8, x8m, x8e, xb);
+        EACH(t) {
+            v2(VOP_ADD, V(x, t), V(xb, t), dim, V(x, t));
+            vrmsnorm(V(x, t), L->rms_ffn, dim, V(xb, t));
+            quant_x8(V(xb, t), dim, t);
+        }
+        matvec(&L->w1, hid, dim, x8, x8m, x8e, h1);
+        matvec(&L->w3, hid, dim, x8, x8m, x8e, h3);
+        EACH(t) {
+            v2(VOP_SILU, V(h1, t), V(h3, t), hid, g);
+            quant_x8(g, hid, t);
+        }
+        matvec(&L->w2, dim, hid, x8, x8m, x8e, xb);
+        EACH(t) v2(VOP_ADD, V(x, t), V(xb, t), dim, V(x, t));
     }
 }
 
-// x to logits
-static void classify(void) {
+// Token t's x to logits
+static void classify(int t) {
     const int dim = H->dim;
-    vrmsnorm(x, H->rms_final, dim, xb);
-    quant_x8(xb, dim);
+    vrmsnorm(V(x, t), H->rms_final, dim, xb);
+    quant_x8(xb, dim, 0);
     llm_matrix_t emb = {H->emb_w, H->emb_m, H->emb_e};
-    matvec(&emb, H->vocab, dim, x8, sc, sc + 1, logits);
+    bn = 1;
+    matvec(&emb, H->vocab, dim, x8, x8m, x8e, logits);
 }
 
 // The next token, by the VPU; after it, the logits are readable
 static int argmax_logits(void) {
-    uint32_t a[] = {P(logits), H->vocab, P(sc + 4)};
+    uint32_t a[] = {P(logits), H->vocab, P(best)};
     vcmd(VOP_ARGMAX, a, 3);
     vsync();
-    return sc[4];
+    return *best;
 }
 #else
 static int32_t qs_m[MAX_HEADS], qs_e[MAX_HEADS];
@@ -233,13 +276,15 @@ static void quant(const int32_t *in, int n, int32_t *m, int32_t *e) {
     op_quantize(in, n, n, x8, 1, m, e);
 }
 
-static void forward(int token, int pos) {
+static void forward(const int32_t *tokens, int pos, int n) {
     const int dim = H->dim, hid = H->hidden, nh = H->n_heads, hs = dim / nh, seq = H->seq_len;
     const int hsp = (int)A64(hs);
     const llm_layer_t *layers = AT(const llm_layer_t *, H->layers);
     const int32_t *cos = AT(const int32_t *, H->rope_cos) + pos * (hs / 2);
     const int32_t *sin = AT(const int32_t *, H->rope_sin) + pos * (hs / 2);
+    const int token = tokens[0];
     int32_t m, e;
+    (void)n;                            // always 1
 
     PROF(P_DEQUANT, op_dequant(AT(const int8_t *, H->emb_w) + token * A64(dim), dim,
                AT(const int32_t *, H->emb_m)[token], AT(const int32_t *, H->emb_e)[token], x));
@@ -292,9 +337,10 @@ static void forward(int token, int pos) {
 }
 
 // x to logits
-static void classify(void) {
+static void classify(int t) {
     const int dim = H->dim;
     int32_t m, e;
+    (void)t;
     PROF(P_NORM, op_rmsnorm(x, AT(const int32_t *, H->rms_final), dim, xb));
     PROF(P_QUANT, quant(xb, dim, &m, &e));
     llm_matrix_t emb = {H->emb_w, H->emb_m, H->emb_e};
@@ -341,7 +387,7 @@ void llm_run(void) {
     H = (const llm_header_t *)llm_image;
     const uint32_t L = H->n_layers, S = H->seq_len, D_ = H->dim, NH = H->n_heads, HS = D_ / NH;
     if (H->magic != LLM_MAGIC || D_ > MAX_DIM || H->hidden > MAX_HIDDEN || S > MAX_SEQ ||
-        NH > MAX_HEADS || HS % 16 || S % 64) {
+        NH > MAX_HEADS || NH * A64(HS) > VEC || HS % 16 || S % 64) {
         puts_("bad image\n");
         return;
     }
@@ -359,19 +405,16 @@ void llm_run(void) {
     v_e    = (int32_t *)carve(&at, 4 * L * S * NH);
     logits = (int32_t *)carve(&at, 4 * H->vocab);
 #ifdef LLM_NPU
-    uint32_t vec = 4 * H->hidden;
-    if (vec < 4 * D_) vec = 4 * D_;
-    if (vec < 4 * S) vec = 4 * S;
-    if (vec < NH * A64(HS)) vec = NH * A64(HS);
     int32_t **v32[] = {&x, &xb, &q, &k, &v, &att, &h1, &h3, &g, &s, &p, &pv};
-    for (unsigned i = 0; i < sizeof v32 / sizeof v32[0]; i++) *v32[i] = (int32_t *)carve(&at, vec);
-    x8 = (int8_t *)carve(&at, vec);
-    q8 = (int8_t *)carve(&at, vec);
-    p8 = (int8_t *)carve(&at, vec);
+    for (unsigned i = 0; i < sizeof v32 / sizeof v32[0]; i++) *v32[i] = (int32_t *)carve(&at, NB * VEC);
+    x8 = (int8_t *)carve(&at, NB * VEC);
+    q8 = (int8_t *)carve(&at, NB * VEC);
+    p8 = (int8_t *)carve(&at, NB * VEC);
 #ifdef LLM_VPU
-    sc  = (int32_t *)carve(&at, 64);
-    qsm = (int32_t *)carve(&at, 4 * MAX_HEADS);
-    qse = (int32_t *)carve(&at, 4 * MAX_HEADS);
+    int32_t **sc[] = {&x8m, &x8e, &p8m, &p8e, &best};
+    for (unsigned i = 0; i < sizeof sc / sizeof sc[0]; i++) *sc[i] = (int32_t *)carve(&at, 4 * NB);
+    qsm = (int32_t *)carve(&at, 4 * MAX_HEADS * NB);
+    qse = (int32_t *)carve(&at, 4 * MAX_HEADS * NB);
 #else
     vsc = (int32_t *)carve(&at, 64);
 #endif
@@ -385,30 +428,40 @@ void llm_run(void) {
         return;
     }
 
+#ifdef LLM_VPU
+    for (uint32_t i = 0; i < NB * VEC / 4; i++) ((volatile int32_t *)p8)[i] = 0;   // see forward
+    soc_fence();
+#endif
+
     const int32_t *prompt = AT(const int32_t *, H->prompt);
-    int token = prompt[0];
+    int32_t token = prompt[0];
     puts_("T ");
     putu((uint32_t)token);
-    uint32_t steps = H->steps < S ? H->steps : S;
-    for (uint32_t pos = 0; pos < steps; pos++) {
+    const uint32_t steps = H->steps < S ? H->steps : S;
+    const uint32_t known = H->n_prompt - 1;      // positions whose next token the prompt gives
+    for (uint32_t pos = 0; pos < steps;) {
+        uint32_t n = 1;
+        while (n < NB && pos + n < known && pos + n < steps) n++;
         llm_mark(pos);
-        forward(token, (int)pos);
-        const int known = pos + 1 < H->n_prompt;   // the prompt gives the next token
-        int next = known ? prompt[pos + 1] : 0;
-        if (!known || (H->flags & LLM_ALL_LOGITS)) {
-            classify();
-            int best = argmax_logits();  // VPU build: also makes the logits readable
-            llm_mark(0x80000000u | pos); // the hash is a check, not the model: timed apart
-            PROF(P_HASH, hash_logits(logits, H->vocab));
-            if (!known) next = best;
-        } else if (pos + 2 == H->n_prompt) {
-            vsync();                     // prefill ends here: time it to its last result
+        forward(pos < known ? prompt + pos : &token, (int)pos, (int)n);
+        for (uint32_t t = 0; t < n; t++, pos++) {
+            if (pos < known) token = prompt[pos + 1];
+            if (pos >= known || (H->flags & LLM_ALL_LOGITS)) {
+                if (t) llm_mark(pos);
+                classify((int)t);
+                int best_t = argmax_logits();    // VPU build: also makes the logits readable
+                llm_mark(0x80000000u | pos);     // the hash is a check, not the model: timed apart
+                PROF(P_HASH, hash_logits(logits, H->vocab));
+                if (pos >= known) token = best_t;
+            } else if (pos + 1 == known) {
+                vsync();                         // prefill ends here: time it to its last result
+            }
+            if (token == BOS) goto end;
+            llm_putc(',');
+            putu((uint32_t)token);
         }
-        if (next == BOS) break;
-        llm_putc(',');
-        putu((uint32_t)next);
-        token = next;
     }
+end:
     llm_mark(0xFFFFFFFFu);
     puts_("\nH ");
     puthex(hash);

@@ -1,5 +1,5 @@
 // npu.sv
-// The NPU: int8 matvec with int32 accumulation and a Q16.16 rescale
+// The NPU: int8 matvec and matmul with int32 accumulation and a Q16.16 rescale
 // (`matvec` in ref/fixed_ops.py), on an output-stationary systolic array,
 // with its own DMA. Front: cmd_queue (unit registers, FIFO, wait field).
 //
@@ -14,6 +14,12 @@
 // the CPU reading it. Bad commands set STATUS bit 0
 // and still complete.
 //
+// Command MATMUL (opcode 2, 15 words): n input vectors (tokens), one matrix:
+//   as MATVEC, with s_stride | n << 8 (n <= BANKS), then x_stride, y_stride
+//   (bytes, multiples of 64). Vector t: x + t * x_stride, y + t * y_stride,
+//   scale at vm + 4t, ve + 4t. Same results as n MATVECs, in about the time
+//   of one: the prompt's tokens share every weight beat.
+//
 // Split-K matvec (generation is memory bound: one weight byte per MAC):
 // 16 output rows at a time (a group), 64 weight bytes per step.
 //   - Array: ROWS x 16 PEs. Column j owns output row 16g + j; array row i
@@ -27,6 +33,9 @@
 //   - Each column restarts at its group's first tile; the step after, its
 //     four PE sums are added (the split-K reduction) and leave for the
 //     rescale. One output per step, in row order; 16 make one beat of y.
+//   - BANKS copies of the 4 x 16 array (16 x 16 PEs) take the same weight
+//     bytes, each with its own input vector and rescale. A bank without a
+//     vector (all but one in MATVEC) holds still.
 // The array steps only when the next weight beat is here (or is zero: rows
 // past the end, and 17 zero steps at the end that drain the last group).
 
@@ -34,7 +43,8 @@ module npu
   import soc_pkg::*;
 #(
   parameter int MAX_COLS = 1024,        // input length (bytes held)
-  parameter int RD_DEPTH = 64           // beats read ahead
+  parameter int RD_DEPTH = 64,          // beats read ahead
+  parameter int BANKS    = 4            // input vectors at a time (MATMUL); at most 4
 )(
   input  logic        clk,
   input  logic        rst,
@@ -49,7 +59,8 @@ module npu
 );
 
   localparam logic [7:0] OP_MATVEC = 8'd1;
-  localparam int ROWS  = 4;             // array rows used by split-K: 4 x 16 B = one beat
+  localparam logic [7:0] OP_MATMUL = 8'd2;
+  localparam int ROWS  = 4;             // array rows per bank (split-K): 4 x 16 B = one beat
   localparam int COLS  = 16;            // outputs per group
   localparam int FLUSH = COLS + 1;      // zero steps that drain the last group
   localparam int RDW   = $clog2(RD_DEPTH);
@@ -76,15 +87,20 @@ module npu
   );
 
   typedef struct packed {
-    logic [31:0] w, ws, rows, cols, x, rm, re, ss, vm, ve, y;
+    logic [31:0] w, ws, rows, cols, x, rm, re, ss, vm, ve, y, xs, ys;
     logic [31:0] nb, ng;                // tiles per row, groups
+    logic [2:0]  n;                     // input vectors
   } mv_t;
 
   mv_t c;
   logic busy;
 
-  wire [31:0] c_rows = cmd[4], c_cols = cmd[5], c_ss = cmd[9];
-  wire ok = cmd[0][7:0] == OP_MATVEC && cmd[2][5:0] == 0 && cmd[3][5:0] == 0 &&
+  wire        c_mm   = cmd[0][7:0] == OP_MATMUL;
+  wire [31:0] c_rows = cmd[4], c_cols = cmd[5];
+  wire [31:0] c_ss   = c_mm ? {24'b0, cmd[9][7:0]} : cmd[9];
+  wire [23:0] c_n    = c_mm ? cmd[9][31:8] : 24'd1;
+  wire ok = (cmd[0][7:0] == OP_MATVEC || c_mm && cmd[13][5:0] == 0 && cmd[14][5:0] == 0) &&
+            c_n != 0 && c_n <= 24'(BANKS) && cmd[2][5:0] == 0 && cmd[3][5:0] == 0 &&
             cmd[6][5:0] == 0 && cmd[12][5:0] == 0 && cmd[10][1:0] == 0 && cmd[11][1:0] == 0 &&
             c_rows != 0 && c_cols != 0 &&
             c_cols <= MAX_COLS && c_ss <= 1 &&
@@ -101,6 +117,7 @@ module npu
     logic [31:0] n;                     // x beat, or flush step
     logic [31:0] g, b;                  // group, tile
     logic [3:0]  j;                     // row in group (column)
+    logic [1:0]  t;                     // input vector (x and its scale)
   } pos_t;
 
   function automatic pos_t first_pos();
@@ -118,11 +135,14 @@ module npu
   endfunction
 
   function automatic pos_t next_pos(pos_t p, mv_t m);
+    automatic logic       last_t = 3'(p.t) + 3'd1 == m.n;
+    automatic logic [1:0] nxt_t  = last_t ? 2'd0 : p.t + 2'd1;
     case (p.ph)
       P_X:     if (p.n + 1 < m.nb) p.n = p.n + 1;
-               else p.ph = P_VM;
-      P_VM:    p.ph = P_VE;
-      P_VE:    if (m.ss == 0) p.ph = P_SM0;
+               else begin p.n = 0; if (last_t) p.ph = P_VM; p.t = nxt_t; end
+      P_VM:    begin if (last_t) p.ph = P_VE; p.t = nxt_t; end
+      P_VE:    if (!last_t) p.t = nxt_t;
+               else if (m.ss == 0) p.ph = P_SM0;
                else p = group_start(p, m, 0);
       P_SM0:   p.ph = P_SE0;
       P_SE0:   p = group_start(p, m, 0);
@@ -150,11 +170,15 @@ module npu
     endcase
   endfunction
 
+  function automatic logic [31:0] beat_of(logic [31:0] addr);
+    return {addr[31:6], 6'b0};
+  endfunction
+
   function automatic logic [31:0] read_addr(pos_t p, mv_t m);
     case (p.ph)
-      P_X:     return m.x + {p.n[25:0], 6'b0};
-      P_VM:    return {m.vm[31:6], 6'b0};
-      P_VE:    return {m.ve[31:6], 6'b0};
+      P_X:     return m.x + 32'(p.t) * m.xs + {p.n[25:0], 6'b0};
+      P_VM:    return beat_of(m.vm + {28'b0, p.t, 2'b0});
+      P_VE:    return beat_of(m.ve + {28'b0, p.t, 2'b0});
       P_SM0:   return {m.rm[31:6], 6'b0};
       P_SE0:   return {m.re[31:6], 6'b0};
       P_GSM:   return m.rm + {p.g[25:0], 6'b0};
@@ -191,7 +215,9 @@ module npu
   logic [$clog2(SFD):0]   sf_n;
   logic [31:0] m_beat [COLS];           // GSM beat, until GSE completes the entry
   logic [31:0] k_m, k_e;                // the one scale when s_stride is 0
-  logic [31:0] v_m, v_e;                // the vector scale
+  logic [31:0] v_m [BANKS], v_e [BANKS];   // the vector scales
+  wire  [3:0]  vm_w = c.vm[5:2] + 4'(dp.t);   // their words in the beat
+  wire  [3:0]  ve_w = c.ve[5:2] + 4'(dp.t);
 
   // Write FIFO; the array steps only while it has room for what may come
   logic [$clog2(WFD):0] wf_n;
@@ -202,10 +228,10 @@ module npu
   wire  pop_rd = d_go && d_data;
 
   // ---- Array ---------------------------------------------------------------------
-  logic [7:0]  xbuf [MAX_COLS];
+  logic [7:0]  xbuf [BANKS][MAX_COLS];
   logic [7:0]  wreg [COLS][64];         // column shift registers (4 segments of 16)
-  logic signed [7:0]  xreg [ROWS][COLS];
-  logic signed [31:0] acc  [ROWS][COLS];
+  logic signed [7:0]  xreg [BANKS][ROWS][COLS];
+  logic signed [31:0] acc  [BANKS][ROWS][COLS];
   typedef struct packed { logic valid; logic [31:0] g; } tag_t;
   tag_t        col_tag [COLS];          // the group each column is summing
 
@@ -221,22 +247,23 @@ module npu
   tag_t        ld_tag;
   assign ld_tag = '{valid: dp.ph == P_W, g: dp.g};
 
-  // Input for array row i at this step: x[64b + 16i + t]
-  logic signed [7:0] xin [ROWS];
+  // Input for array row i of bank v at this step: x_v[64b + 16i + t]
+  logic signed [7:0] xin [BANKS][ROWS];
   always_comb
     for (int i = 0; i < ROWS; i++) begin
       automatic logic [31:0] idx = {dp.b[25:0], 6'b0} + 32'(16 * i) + 32'(dp.j);
-      xin[i] = (dp.ph == P_W && idx < c.cols) ? xbuf[idx[$clog2(MAX_COLS)-1:0]] : 8'sd0;
+      for (int v = 0; v < BANKS; v++)
+        xin[v][i] = (dp.ph == P_W && idx < c.cols) ? xbuf[v][idx[$clog2(MAX_COLS)-1:0]] : 8'sd0;
     end
 
-  // ---- Rescale pipeline (one output per cycle) -------------------------------------
+  // ---- Rescale pipeline (one output per bank per cycle) -------------------------------------
   // s0: capture -> s1: acc * rm -> s2: t * vm -> s3: y
   logic               s1_v, s2_v, s3_v;
   logic [3:0]         s1_j, s2_j, s3_j;
   logic [31:0]        s1_g, s2_g, s3_g;
-  logic signed [63:0] s1_p, s2_p;
+  logic signed [63:0] s1_p [BANKS], s2_p [BANKS];
   logic [5:0]         s1_sh;
-  logic signed [31:0] s3_y;
+  logic signed [31:0] s3_y [BANKS];
 
   function automatic logic signed [63:0] rs(logic signed [63:0] v, logic [5:0] s);
     return (v + (64'sd1 <<< (s - 6'd1))) >>> s;
@@ -249,25 +276,29 @@ module npu
   endfunction
 
   wire               cap_v   = adv && prev_fresh && prev_tag.valid;
-  logic signed [31:0] cap_sum;
-  always_comb begin
-    cap_sum = '0;
-    for (int i = 0; i < ROWS; i++) cap_sum += acc[i][prev_col];
-  end
+  logic signed [31:0] cap_sum [BANKS];
+  always_comb
+    for (int v = 0; v < BANKS; v++) begin
+      cap_sum[v] = '0;
+      for (int i = 0; i < ROWS; i++) cap_sum[v] += acc[v][i][prev_col];
+    end
   wire [31:0] row_m = c.ss == 1 ? sf_m[sf_h][prev_col] : k_m;
   wire [31:0] row_e = c.ss == 1 ? sf_e[sf_h][prev_col] : k_e;
   wire        sf_pop = cap_v && prev_col == 4'(COLS - 1) && c.ss == 1;
 
-  // Output beat being packed
-  logic [31:0] ybeat [COLS];
+  // Output beats being packed
+  logic [31:0] ybeat [BANKS][COLS];
 
-  // Write FIFO and the write channel
-  typedef struct packed { logic [31:0] addr; logic [63:0] strb; axi_data_t data; } wbeat_t;
+  // Write FIFO and the write channel: an entry is a group, one beat per vector
+  typedef struct packed { logic [31:0] addr; logic [63:0] strb; axi_data_t [BANKS-1:0] data; } wbeat_t;
+  logic [1:0]  wv;                      // the head entry's next vector to write
+  logic [31:0] wv_off;                  // ... times y_stride
   wbeat_t wf [WFD];
   logic [$clog2(WFD)-1:0] wf_h, wf_t;
   logic [31:0] n_aw, n_b;
   wire wf_push = s3_v && s3_j == 4'(COLS - 1);
   wire aw_fire = axi_req.aw.valid && axi_resp.aw_ready && axi_resp.w_ready;
+  wire wf_pop  = aw_fire && 3'(wv) + 3'd1 == c.n;
   wire b_fire  = axi_resp.b.valid;
 
   always_comb begin
@@ -276,10 +307,10 @@ module npu
     axi_req.ar.addr  = read_addr(ip, c);
     axi_req.ar.size  = 3'd6;
     axi_req.aw.valid = wf_n != 0;
-    axi_req.aw.addr  = wf[wf_h].addr;
+    axi_req.aw.addr  = wf[wf_h].addr + wv_off;
     axi_req.aw.size  = 3'd6;
     axi_req.w.valid  = axi_req.aw.valid;
-    axi_req.w.data   = wf[wf_h].data;
+    axi_req.w.data   = wf[wf_h].data[wv];
     axi_req.w.strb   = wf[wf_h].strb;
     axi_req.w.last   = 1'b1;
     axi_req.r_ready  = 1'b1;            // room was reserved when the read was sent
@@ -296,7 +327,7 @@ module npu
       rd_out <= '0;  rdf_n <= '0;  rdf_h <= '0;  rdf_t <= '0;
       sf_h <= '0;  sf_t <= '0;  sf_n <= '0;
       wf_h <= '0;  wf_t <= '0;  wf_n <= '0;
-      n_aw <= '0;  n_b <= '0;
+      n_aw <= '0;  n_b <= '0;  wv <= '0;  wv_off <= '0;
       s1_v <= 1'b0;  s2_v <= 1'b0;  s3_v <= 1'b0;
       prev_fresh <= 1'b0;
       for (int j = 0; j < COLS; j++) col_tag[j] <= '0;
@@ -310,7 +341,8 @@ module npu
         n_aw <= '0;  n_b <= '0;
         if (ok) begin
           c <= '{w: cmd[2], ws: cmd[3], rows: cmd[4], cols: cmd[5], x: cmd[6], rm: cmd[7],
-                 re: cmd[8], ss: cmd[9], vm: cmd[10], ve: cmd[11], y: cmd[12],
+                 re: cmd[8], ss: c_ss, vm: cmd[10], ve: cmd[11], y: cmd[12],
+                 xs: cmd[13], ys: cmd[14], n: c_n[2:0],
                  nb: (cmd[5] + 63) >> 6, ng: (cmd[4] + 15) >> 4};
           ip <= first_pos();
           dp <= first_pos();
@@ -340,9 +372,9 @@ module npu
         case (dp.ph)
           P_X:   for (int k = 0; k < 64; k++)
                    if ({dp.n[25:0], 6'(k)} < MAX_COLS)
-                     xbuf[{dp.n[25:0], 6'(k)}] <= rd_head[8 * k +: 8];
-          P_VM:  v_m <= rd_head[32 * c.vm[5:2] +: 32];
-          P_VE:  v_e <= rd_head[32 * c.ve[5:2] +: 32];
+                     xbuf[dp.t][{dp.n[25:0], 6'(k)}] <= rd_head[8 * k +: 8];
+          P_VM:  v_m[dp.t] <= rd_head[32 * vm_w +: 32];
+          P_VE:  v_e[dp.t] <= rd_head[32 * ve_w +: 32];
           P_SM0: k_m <= rd_head[32 * c.rm[5:2] +: 32];
           P_SE0: k_e <= rd_head[32 * c.re[5:2] +: 32];
           P_GSM: for (int j = 0; j < COLS; j++) m_beat[j] <= rd_head[32 * j +: 32];
@@ -360,19 +392,23 @@ module npu
       // Array step
       if (adv) begin
         for (int j = 0; j < COLS; j++) begin
-          for (int i = 0; i < ROWS; i++) begin
-            automatic logic signed [15:0] prod = $signed(wreg[j][16 * i]) * xreg[i][j];
-            acc[i][j] <= ((prev_fresh && prev_col == 4'(j)) ? 32'sd0 : acc[i][j]) + 32'(prod);
-          end
+          for (int v = 0; v < BANKS; v++)
+            if (3'(v) < c.n)
+              for (int i = 0; i < ROWS; i++) begin
+                automatic logic signed [15:0] prod = $signed(wreg[j][16 * i]) * xreg[v][i][j];
+                acc[v][i][j] <= ((prev_fresh && prev_col == 4'(j)) ? 32'sd0 : acc[v][i][j]) + 32'(prod);
+              end
           if (4'(j) == ld_col)
             for (int k = 0; k < 64; k++) wreg[j][k] <= ld_zero ? 8'd0 : rd_head[8 * k +: 8];
           else
             for (int k = 0; k < 64; k++) wreg[j][k] <= (k % 16 == 15) ? 8'd0 : wreg[j][k + 1];
         end
-        for (int i = 0; i < ROWS; i++) begin
-          xreg[i][0] <= xin[i];
-          for (int j = 1; j < COLS; j++) xreg[i][j] <= xreg[i][j - 1];
-        end
+        for (int v = 0; v < BANKS; v++)
+          if (3'(v) < c.n)
+            for (int i = 0; i < ROWS; i++) begin
+              xreg[v][i][0] <= xin[v][i];
+              for (int j = 1; j < COLS; j++) xreg[v][i][j] <= xreg[v][i][j - 1];
+            end
         prev_fresh <= ld_fresh;
         prev_col   <= ld_col;
         if (ld_fresh) begin
@@ -386,40 +422,48 @@ module npu
       if (cap_v) begin
         s1_j  <= prev_col;
         s1_g  <= prev_tag.g;
-        s1_p  <= 64'(cap_sum) * 64'($signed(row_m));
+        for (int v = 0; v < BANKS; v++)
+          if (3'(v) < c.n) s1_p[v] <= 64'(cap_sum[v]) * 64'($signed(row_m));
         s1_sh <= 6'(row_e - 32'd16);
       end
       s2_v <= s1_v;
       if (s1_v) begin
         s2_j <= s1_j;
         s2_g <= s1_g;
-        s2_p <= 64'(sat32(rs(s1_p, s1_sh))) * 64'($signed(v_m));
+        for (int v = 0; v < BANKS; v++)
+          if (3'(v) < c.n) s2_p[v] <= 64'(sat32(rs(s1_p[v], s1_sh))) * 64'($signed(v_m[v]));
       end
       s3_v <= s2_v;
       if (s2_v) begin
         s3_j <= s2_j;
         s3_g <= s2_g;
-        s3_y <= sat32(rs(s2_p, 6'(v_e)));
+        for (int v = 0; v < BANKS; v++)
+          if (3'(v) < c.n) s3_y[v] <= sat32(rs(s2_p[v], 6'(v_e[v])));
       end
-      if (s3_v) ybeat[s3_j] <= s3_y;
+      if (s3_v)
+        for (int v = 0; v < BANKS; v++)
+          if (3'(v) < c.n) ybeat[v][s3_j] <= s3_y[v];
 
-      // Write: one beat per group, rows past the end masked
+      // Write: one beat per group and vector, rows past the end masked
       if (wf_push) begin
         automatic wbeat_t wb;
         wb.addr = c.y + {s3_g[25:0], 6'b0};
         for (int j = 0; j < COLS; j++) begin
-          wb.data[32 * j +: 32] = (j == COLS - 1) ? s3_y : ybeat[j];
+          for (int v = 0; v < BANKS; v++)
+            wb.data[v][32 * j +: 32] = (j == COLS - 1) ? s3_y[v] : ybeat[v][j];
           wb.strb[4 * j +: 4]   = ({s3_g[27:0], 4'(j)} < c.rows) ? 4'hF : 4'h0;
         end
         wf[wf_t] <= wb;
         wf_t <= wf_t + 1'b1;
       end
       if (aw_fire) begin
-        wf_h <= wf_h + 1'b1;
-        n_aw <= n_aw + 1;
+        n_aw   <= n_aw + 1;
+        wv     <= wf_pop ? 2'd0 : wv + 2'd1;
+        wv_off <= wf_pop ? 32'd0 : wv_off + c.ys;
       end
+      if (wf_pop) wf_h <= wf_h + 1'b1;
       if (b_fire) n_b <= n_b + 1;
-      wf_n <= wf_n + ($clog2(WFD)+1)'(wf_push) - ($clog2(WFD)+1)'(aw_fire);
+      wf_n <= wf_n + ($clog2(WFD)+1)'(wf_push) - ($clog2(WFD)+1)'(wf_pop);
     end
   end
 

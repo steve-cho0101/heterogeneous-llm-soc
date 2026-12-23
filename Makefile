@@ -39,7 +39,7 @@ TEST        ?= smoke
 N           ?= 20
 START       ?= 1
 MAX_CYCLES  ?= 1000000
-SOC_MAX_CYCLES ?= 20000000
+SOC_MAX_CYCLES ?= 40000000
 MEM_LATENCY ?= 30
 JITTER      ?= 0
 WR_DELAY    ?= 0
@@ -215,10 +215,13 @@ $(SOC_IMG): ref/*.py
 	$(PYTHON) -m ref.export --model small --steps 1 -o $@
 
 soc-test: $(SIM_BIN) $(SOC_TESTS:%=$(BUILD)/sw/%.hex) $(SOC_IMG)
-	@fail=0; for t in $(SOC_TESTS); do \
-	  $(SIM_BIN) +HEX=$(BUILD)/sw/$$t.hex +IMAGE=$(SOC_IMG) +MAX_CYCLES=$(SOC_MAX_CYCLES) +SEED=$(SEED) > $(BUILD)/sim/$$t.log 2>&1; \
-	  rc=$$?; grep -E "^(mmio|copy|order|npu|vpu):" $(BUILD)/sim/$$t.log || true; \
-	  if [ $$rc -ne 0 ] || ! grep -q "^PASS" $(BUILD)/sim/$$t.log; then echo "FAIL: $$t"; tail -3 $(BUILD)/sim/$$t.log; fail=1; fi; \
+	@for t in $(SOC_TESTS); do \
+	  ($(SIM_BIN) +HEX=$(BUILD)/sw/$$t.hex +IMAGE=$(SOC_IMG) +MAX_CYCLES=$(SOC_MAX_CYCLES) +SEED=$(SEED) > $(SIM_DIR)/$$t.log 2>&1; \
+	   echo $$? > $(SIM_DIR)/$$t.rc) & \
+	done; wait; \
+	fail=0; for t in $(SOC_TESTS); do \
+	  rc=`cat $(SIM_DIR)/$$t.rc`; grep -E "^(mmio|copy|order|npu|vpu):" $(SIM_DIR)/$$t.log || true; \
+	  if [ $$rc -ne 0 ] || ! grep -q "^PASS" $(SIM_DIR)/$$t.log; then echo "FAIL: $$t"; tail -3 $(SIM_DIR)/$$t.log; fail=1; fi; \
 	done; exit $$fail
 
 # ---------------------------------------------------------------------------

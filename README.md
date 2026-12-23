@@ -9,7 +9,7 @@ stories15M (6 layers, dim 288, vocab 32000) in cycle-accurate simulation
 (Verilator), bit-exact against a Python reference of the same fixed-point
 model.
 
-**322K cycles per generated token, 301x the core alone**, with the NPU streaming
+**323K cycles per generated token, 301x the core alone**, with the NPU streaming
 weights for 87% of that time; about 405 tokens per second at the core's
 131 MHz in 45 nm (OpenROAD).
 
@@ -29,7 +29,7 @@ next token (argmax on the VPU).
 | Block | What |
 |---|---|
 | Core | RV32IM, 2-wide out of order; 4 KiB I- and D-cache for the first 64 KiB, the rest uncached and shared with the units |
-| NPU | 4 x 16 int8 PEs, output stationary, split-K matvec: 64 MACs per cycle, matching the 64 B/cycle memory port; per-row and per-vector rescale to Q16.16 |
+| NPU | 16 x 16 int8 PEs, output stationary, in 4 banks of 4 x 16. Generation uses one bank (split-K matvec): 64 MACs per cycle, matching the 64 B/cycle memory port. The prompt uses all 4, one token each, sharing the weights: 256 MACs per cycle. Per-row and per-vector rescale to Q16.16 |
 | VPU | 16 int32 lanes (two shared multipliers each), 4 KiB SRAM operand buffers, sequential divide and square root: dequant, rmsnorm, quantize, RoPE, softmax, SiLU, add, argmax |
 | Copy engine | DMA, 64 B per beat |
 | Interconnect | 512-bit AXI, 6 masters; memory model with latency, jitter and a request queue |
@@ -53,33 +53,38 @@ hash (a check, not the model). From `make results` ([docs/results.md](docs/resul
 
 | Model | CPU only | CPU + NPU | CPU + NPU + VPU | Speedup |
 |---|---:|---:|---:|---:|
-| stories15M | 97.1M | 3.95M | **322K** | 301x |
-| small (random, 2 layers) | 1.20M | 338K | 13.7K | 87x |
+| stories15M | 97.0M | 3.95M | **323K** | 301x |
+| small (random, 2 layers) | 1.19M | 336K | 14.2K | 84x |
 
 Where a stories15M token goes (CPU + NPU + VPU):
 
 | | Cycles | |
 |---|---:|---|
-| NPU | 280.6K | 270K beats read: the port is 96% busy while it runs |
+| NPU | 280.5K | 270K beats read: the port is 96% busy while it runs |
 | VPU | 41.1K | load 13.4K, passes 9.2K, divide 8.2K, write acks 6.5K, stores 3.8K |
-| CPU only | 0.7K | issuing commands, reading the token |
+| CPU only | 1.1K | issuing commands, reading the token |
 | Floor | 261K | weight bytes / 64 B per cycle; 237K without row padding |
 
 - The NPU alone takes the matvecs (25x); the CPU then spends 3.7M cycles per
   token on quantize, SiLU, norms and softmax. The VPU takes those.
 - The units never run at the same time: within a token the work is mostly
-  a serial chain. Of the 61K above the floor, 41K is the VPU and 20K is the
+  a serial chain. Of the 62K above the floor, 41K is the VPU and 20K is the
   NPU's own overhead (x, scales, KV cache, pipeline fill).
 
 ### Prompt (prefill)
 
-Prompt tokens before the last skip the classifier: the next token is known.
+Prompt tokens are known in advance, so those before the last skip the
+classifier and run 4 at a time, sharing every weight beat (matmul mode).
 stories15M, 64-token prompt (`make llm-sim LLM_BENCH=1`), CPU + NPU + VPU:
 
-| | With logits | Without |
-|---|---:|---:|
-| Cycles per prompt token | 324.5K | **154.4K** |
-| Prompt to the first new token, at 131 MHz | 159 ms | **77 ms** |
+| | Like generation | No classifier | + Matmul mode |
+|---|---:|---:|---:|
+| Cycles per prompt token | 324.5K | 154.4K | **67.1K** (4.8x) |
+| ... NPU / VPU | | 117.5K / 36.6K | 30.3K / 36.5K |
+| Prompt to the first new token, at 131 MHz | 159 ms | 77 ms | **35 ms** |
+
+The NPU's part is 3.9x shorter; the VPU, still one token at a time, is now
+the larger part.
 
 ## Clock and area (OpenROAD, Nangate45)
 
@@ -89,11 +94,11 @@ built from flip-flops (no SRAM macros), so the NPU and VPU areas are high.
 | Block | Area | Clock | |
 |---|---:|---:|---|
 | Core | 0.456 mm² | **131 MHz** | placed and routed (GDS); 136 MHz before layout |
-| NPU | 0.625 mm² | 290 MHz | synthesis; about 0.45 mm² with SRAM macros (estimate) |
+| NPU | 1.213 mm² | 261 MHz | synthesis; about 0.95 mm² with SRAM macros (estimate). One bank, before matmul mode: 0.625 mm², 290 MHz |
 | VPU | 0.832 mm² | 137 MHz | synthesis with 64-element buffers (`MAX_N 64`); full size with SRAM macros about 0.9 mm² (estimate); 66 MHz before pipelining |
 
 - One clock, set by the core: **about 405 tokens per second** (131 MHz /
-  322.4K cycles).
+  322.8K cycles).
 - The VPU was first at 66 MHz: its multipliers are shared, so timing sees
   every op's worst chain at once (two or three products per cycle for
   NORM and SiLU). Registering every product brought it level with the
@@ -128,7 +133,8 @@ tokens go wrong without the one in `soc_wait`.
 - **C model**: the same ops in C, bit-exact with Python natively and on the
   SoC.
 - **Units**: self-checking programs on the SoC: MMIO, ordering rules, copy
-  engine, NPU (10 shapes, queued commands, waits, a bad command), VPU (127
+  engine, NPU (10 shapes, matmul with 1 to 4 vectors, queued commands,
+  waits, bad commands), VPU (127
   commands, all 9 ops against the C ops).
 - **End to end**: tokens and a hash of the logits (`LLM_ALL=1`: at prompt
   positions too) equal the reference in
@@ -150,8 +156,8 @@ tokens go wrong without the one in `soc_wait`.
   packed rows.
 - **Overlap**: finer waits could run RoPE and attention on the VPU while the
   NPU streams the next matrix.
-- **Matmul mode** (prompt processing with weight reuse): the prompt goes one
-  token at a time.
+- **Prompt on the VPU**: it takes one token at a time, now over half of a
+  prompt token's cycles.
 
 ## Layout
 

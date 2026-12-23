@@ -121,16 +121,21 @@ results say so.
 ![Block diagram of the NPU](npu-diagram.svg)
 
 A systolic array of int8 multipliers with int32 accumulators
-(output-stationary), with a DMA that streams operands from memory. Planned
-as 16 x 16 for an optional matmul mode; built as 4 x 16, all that split-K
-matvec uses (matmul mode not built).
+(output-stationary), with a DMA that streams operands from memory: 16 x 16
+PEs in 4 banks of 4 x 16. One bank does a matvec; matmul mode uses all four,
+one prompt token each.
 
 Generating a token multiplies each matrix by one vector, so each weight
 byte is used once: one byte per MAC. The memory port is 64 B per cycle (the
 F2 DDR port's width), so a matvec runs at most 64 MACs per cycle whatever
-the array size: 4 x 16 PEs. A stories15M token is 261K weight beats (the
-NPU is busy 281K cycles). Matmul mode would only speed up the prompt, which
-runs one token at a time, as in llama2.c.
+the array size: one bank. A stories15M token is 261K weight beats (the
+NPU is busy 281K cycles).
+
+Prompt tokens are all known, so they can share each weight byte. Matmul
+mode gives the same weight beat to 4 banks: 4 tokens, 256 MACs per cycle, in
+about the time of one. The walk, the weight registers and the row scales are
+shared; each bank has its own input, sums, vector scale, rescale and output
+beat. Generation has one token at a time and uses one bank.
 
 Split-K as built (`rtl/npu.sv`): a group is 16 output rows; each step loads
 one 64-byte weight beat (one row, one tile of 64 inputs) into that row's
@@ -149,6 +154,16 @@ are ignored; rows past `rows` in y's last beat are not written. The image
 pads weight rows and the K cache's head rows to 64 bytes. Results are
 int32 Q16.16 (`matvec` in the reference): quantizing needs the whole
 vector's maximum, so it is a VPU step.
+
+Command MATMUL (opcode 2): MATVEC's arguments with `s_stride | n << 8`
+(n = 1 to 4 vectors), then `x_stride, y_stride` (bytes, multiples of 64).
+Vector t is at `x + t x_stride`, its scale at `vm + 4t`, `ve + 4t`, its result
+at `y + t y_stride`. Same results as n MATVECs.
+
+The prompt runs 4 tokens at a time, layer by layer. All 4 tokens' K and V
+are in the cache before any of their attention; scores past a token's own
+position are not read, and its probabilities there are zero, so the shared
+matvecs over the cache give each token only its own past.
 
 ## VPU
 
@@ -309,8 +324,8 @@ As built:
    are the contract, with golden hashes in `tests/`. The C ops match them
    natively (ctypes tests).
 2. **Unit tests on the SoC** (`sw/soc_tests/`, `make soc-test`): MMIO,
-   ordering rules, copy engine, NPU (10 shapes, queued, waits, bad command),
-   VPU (127 commands against the C ops). Self-checking programs, not
+   ordering rules, copy engine, NPU (10 shapes, matmul with 1 to 4 vectors,
+   queued, waits, bad commands), VPU (127 commands against the C ops). Self-checking programs, not
    separate testbenches: they exercise the real command path.
 3. **Ordering**: without the fences a result read goes stale (`order`
    test, slow MMIO), and without the one in `soc_wait` the model's tokens
@@ -335,7 +350,7 @@ As built:
    `rtl/uc_demux.sv`, `rtl/cmd_queue.sv`, `rtl/copy_engine.sv`,
    `sw/soc_tests/`)
 5. NPU: split-K matvec, DMA, unit tests; matmuls offloaded (done:
-   `rtl/npu.sv`, `make llm-sim LLM_NPU=1`; matmul mode later, if time)
+   `rtl/npu.sv`, `make llm-sim LLM_NPU=1`)
 6. VPU: operations, DMA, unit tests; element-wise steps offloaded (done:
    `rtl/vpu.sv`, `make llm-sim LLM_VPU=1`)
 7. Full system in simulation: small model bit-exact, then stories15M; cycles
@@ -352,13 +367,14 @@ As built:
     routed; VPU pipelined to the core's clock (done: `scripts/orfs/`)
 13. Prompt tokens before the last skip the classifier; prefill and decode
     measured apart (done: `LLM_BENCH=1`)
+14. Matmul mode: 4 NPU banks, the prompt 4 tokens at a time (done)
 
 ## Open questions
 
 For the FPGA (step 8, not done):
 
 - **SoC clock**: in 45 nm (step 12) the core and VPU both reach about
-  137 MHz before layout, the NPU 290 MHz; the FPGA clock is unknown until
+  137 MHz before layout, the NPU 261 MHz; the FPGA clock is unknown until
   Vivado reports it.
 - **DDR bandwidth**: one beat per cycle needs about latency-many reads in
   flight. The memory model takes 64 (`MEM_QUEUE`); with 16 the NPU got half

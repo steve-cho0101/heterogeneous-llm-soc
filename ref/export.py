@@ -55,7 +55,8 @@ def put_matrix(img: Image, mat: QMatrix) -> list[int]:
     return [img.put(w.tobytes()), img.put(i32(mat.m)), img.put(i32(mat.e))]
 
 
-VECTORS = 16                  # vectors the NPU build keeps in the scratch area
+VECTORS = 16 * 4              # vectors in the scratch area: NPU + VPU build, 4 tokens at a time
+VEC = 4 * 768                 # bytes each (4 * MAX_HIDDEN)
 
 
 def scratch_bytes(c: M.Config) -> int:
@@ -64,8 +65,7 @@ def scratch_bytes(c: M.Config) -> int:
     k = c.n_layers * c.n_heads * c.seq_len * a64(hs)      # int8, head rows padded
     vt = c.n_layers * c.dim * c.seq_len                  # int8
     scales = 4 * a64(4 * c.n_layers * c.seq_len * c.n_heads)
-    vec = VECTORS * a64(4 * max(c.dim, c.hidden_dim, c.seq_len, c.n_heads * a64(hs)))
-    return a64(k) + a64(vt) + scales + a64(4 * c.vocab_size) + vec
+    return a64(k) + a64(vt) + scales + a64(4 * c.vocab_size) + VECTORS * VEC
 
 
 def build(qm: QModel, prompt: list[int], steps: int, all_logits: bool = False) -> bytes:

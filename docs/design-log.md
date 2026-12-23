@@ -629,3 +629,42 @@ Decisions as they were made: problem, options, choice, result.
 - Tests: outputs match, with and without prompt logits, on the host and the
   SoC; small model (NPU, VPU, 64-token prompt) and soc-test in five
   configurations.
+
+## Step 14: matmul mode
+
+- **Problem**: a prompt token was 117.5K NPU cycles, bound by memory: each
+  weight byte read for one token. Prompt tokens are all known, so several can
+  share each byte.
+
+| Option | Peak | Tokens to fill it | Input buffers | Control |
+|---|---|---:|---:|---|
+| 16 x 16, one token per array row, 16 B of weights per step | 256 MACs/cycle | 16 | 16 | a second dataflow |
+| **4 banks of the 4 x 16 split-K array, one token per bank, 64 B per step** | same | **4** | **4** | the same walk |
+
+- **Choice**: banks. Short prompts gain too. It reads 4 times the weight bytes
+  of the first option, on a port nothing else needs meanwhile.
+- **Command**: MATMUL, MATVEC's words plus a vector count and x, y strides.
+  Weight registers, walk and row scales shared; per bank: x, sums, vector
+  scale, rescale, output beat. Unused banks hold still.
+- **Software** (NPU + VPU build): `forward` takes up to 4 tokens and finishes a
+  layer for all before the next. The K and V cache matvecs are shared too:
+  scores past a token's own position are ignored, and its probabilities there
+  are zero.
+- **Found**: decode of the small model got 20% slower at first. The batched
+  `forward` no longer fit the 4 KiB direct-mapped I-cache, and the units waited
+  for commands. Now one function built for size, helpers out of line.
+
+| stories15M, NPU + VPU | Step 13 | Step 14 |
+|---|---:|---:|
+| Prefill, cycles per token (64-token prompt) | 154.4K | **67.1K** (2.3x) |
+| ... NPU busy / VPU busy | 117.5K / 36.6K | 30.3K / 36.5K |
+| Prompt to the first new token | 10.1M (77 ms) | 4.55M (35 ms) |
+| Decode, cycles per token | 322.4K | 322.8K |
+| NPU area, clock (Nangate45, synthesis) | 0.625 mm², 290 MHz | 1.213 mm², 261 MHz |
+
+- Cost: the NPU doubles in area, for the prompt only. The core still sets the
+  clock (131 MHz).
+- The VPU is now the larger part of a prompt token.
+- Tests: MATMUL with 1 to 4 vectors on 10 shapes against `op_matvec`; outputs
+  match with logits checked at every prompt position; small model and soc-test
+  in five stress configurations. The soc-tests now run in parallel.

@@ -54,6 +54,8 @@ static inline void soc_copy(uint32_t src, uint32_t dst, uint32_t bytes,
 }
 
 #define OP_MATVEC 1
+#define OP_MATMUL 2
+#define NPU_BANKS 4                     // input vectors per MATMUL, at most (rtl/npu.sv)
 
 // VPU commands (rtl/vpu.sv for the arguments)
 enum {
@@ -96,6 +98,19 @@ static inline void soc_matvec(const void *w, uint32_t ws, uint32_t rows, uint32_
     *cmd = (uint32_t)(uintptr_t)vm;
     *cmd = (uint32_t)(uintptr_t)ve;
     *cmd = (uint32_t)(uintptr_t)y;
+}
+
+// NPU MATMUL: n MATVECs (n <= NPU_BANKS) with one matrix, in about the time of
+// one. Vector t: x + t * xs, y + t * ys (bytes, multiples of 64), scale vm[t], ve[t].
+static inline void soc_matmul(const void *w, uint32_t ws, uint32_t rows, uint32_t cols,
+                              const void *x, uint32_t xs, uint32_t n,
+                              const void *rm, const void *re, uint32_t ss,
+                              const void *vm, const void *ve, void *y, uint32_t ys,
+                              uint32_t wait_unit, uint32_t wait_count)
+{
+    const uint32_t a[] = {SOC_PTR(w), ws, rows, cols, SOC_PTR(x), SOC_PTR(rm), SOC_PTR(re),
+                          ss | n << 8, SOC_PTR(vm), SOC_PTR(ve), SOC_PTR(y), xs, ys};
+    soc_cmd(UNIT_NPU, OP_MATMUL, wait_unit, wait_count, a, 13);
 }
 
 static inline void soc_fence(void)

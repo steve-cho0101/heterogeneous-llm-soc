@@ -281,11 +281,13 @@
   <rect class="pe" x="706" y="402" width="26" height="26"/>
   <path class="line" d="M732,415.0 H739"/>
   <rect class="pe" x="740" y="402" width="26" height="26"/>
-  <text class="note" x="40" y="392">4 x 16 PEs, output</text>
-  <text class="note" x="40" y="407">stationary: int8 x int8</text>
-  <text class="note" x="40" y="422">into int32;</text>
-  <text class="note" x="40" y="437">x moves one column</text>
-  <text class="note" x="40" y="452">per step</text>
+  <text class="note" x="40" y="392">One of 4 banks shown</text>
+  <text class="note" x="40" y="407">(16 x 16 PEs). A bank</text>
+  <text class="note" x="40" y="422">takes one token: its own</text>
+  <text class="note" x="40" y="437">x, sums and rescale;</text>
+  <text class="note" x="40" y="452">all share w. Output</text>
+  <text class="note" x="40" y="467">stationary; x moves one</text>
+  <text class="note" x="40" y="482">column per step</text>
   <text class="tinyl" x="774" y="317">x bytes 0-15</text>
   <text class="tinyl" x="774" y="351">x bytes 16-31</text>
   <text class="tinyl" x="774" y="385">x bytes 32-47</text>

@@ -7,7 +7,9 @@
 //   - garbage past cols in w and x (must not count), rows past the end not
 //     written (the rest of y's last beat keeps its value)
 //   - several commands queued at once; a command waiting on the copy engine
-//   - a bad command: STATUS bit 0, still completes
+//   - MATMUL: 1 to 4 vectors with their own scales, spaced x and y; unused
+//     vectors' y not written
+//   - a bad command (also n = 0, n = 5): STATUS bit 0, still completes
 #include "soc.h"
 #include "ops.h"
 
@@ -147,11 +149,65 @@ int main(void)
         err |= check(t, Y) << 2;
     }
 
+    // MATMUL: n vectors against n op_matvecs
+    for (uint32_t i = 0; i < NCASES; i++)
+        for (uint32_t nv = 1 + i % 2; nv <= NPU_BANKS; nv += 2) {      // 1 and 3, or 2 and 4
+            const case_t *t = &cases[i];
+            const uint32_t xs = 1024 + 64 * (i % 3), ys = 4096 + 64 * (i % 5);
+            int32_t vm[NPU_BANKS], ve[NPU_BANKS];
+            int e = 0;
+            if (nv <= 2) fill(W, t->rows * ws_of(t));
+            fill(X, NPU_BANKS * xs);
+            scales(t, vm, ve);
+            for (uint32_t v = 0; v < NPU_BANKS; v++) {
+                vm[v] = (int32_t)(0x40000000u + (rnd() & 0x3FFFFFFFu));
+                ve[v] = t->sat ? 1 + (int32_t)(rnd() % 4) : 20 + (int32_t)(rnd() % 12);
+                VS[14 + v] = vm[v];             // the pairs cross a beat
+                VS[29 + v] = ve[v];
+                guard(Y + v * ys / 4, t->rows);
+            }
+            const int32_t *rm = t->ss ? RM : RM + 5, *re = t->ss ? RE : RE + 5;
+            soc_fence();
+            uint64_t t0 = soc_cycles();
+            soc_matmul(W, ws_of(t), t->rows, t->cols, X, xs, nv, rm, re, t->ss,
+                       VS + 14, VS + 29, Y, ys, 0, 0);
+            soc_wait(UNIT_NPU, ++n);
+            uint64_t t1 = soc_cycles();
+            for (uint32_t v = 0; v < NPU_BANKS; v++) {
+                volatile int32_t *y = Y + v * ys / 4;
+                if (v < nv) {
+                    op_matvec(W, (int)ws_of(t), (int)t->rows, (int)t->cols, X + v * xs, rm, re,
+                              (int)t->ss, vm[v], ve[v], ref);
+                    e |= check(t, y);
+                } else
+                    for (uint32_t r = 0; r < t->rows; r++) e |= (uint32_t)y[r] != GUARD + r;
+            }
+            err |= e << 5;
+            soc_puts("npu: matmul ");
+            soc_putu(t->rows);
+            soc_puts("x");
+            soc_putu(t->cols);
+            soc_puts("x");
+            soc_putu(nv);
+            soc_puts(e ? " FAIL" : " ok");
+            soc_puts(" cycles ");
+            soc_putu((uint32_t)(t1 - t0));
+            soc_puts("\n");
+        }
+
     // A bad command (x not 64-byte aligned)
     if (UNIT_REG(UNIT_NPU, REG_STATUS) != 0) err |= 8;
     soc_matvec(W, 64, 1, 1, X + 4, RM, RE, 1, VS + 3, VS + 20, Y, 0, 0);
     soc_wait(UNIT_NPU, ++n);
     if (UNIT_REG(UNIT_NPU, REG_STATUS) != 1) err |= 16;
+    // Bad vector counts complete and write nothing
+    guard(Y, 16);
+    soc_fence();
+    soc_matmul(W, 64, 16, 64, X, 64, 0, RM, RE, 1, VS, VS, Y, 64, 0, 0);
+    soc_matmul(W, 64, 16, 64, X, 64, NPU_BANKS + 1, RM, RE, 1, VS, VS, Y, 64, 0, 0);
+    n += 2;
+    soc_wait(UNIT_NPU, n);
+    for (uint32_t r = 0; r < 16; r++) if ((uint32_t)Y[r] != GUARD + r) err |= 64;
 
     soc_puts(err ? "npu: FAIL " : "npu: ok ");
     soc_putu((uint32_t)err);

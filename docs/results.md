@@ -11,16 +11,16 @@ Cycles per token, without the logit hash (a check, not the model).
 
 | Model | Configuration | Decode | Speedup | NPU busy | VPU busy | CPU only | Prefill | Output |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| small | CPU only | 1,197.9K | 1x | – | – | 1,197.9K | 915.4K | matches |
-| small | CPU + NPU | 337.6K | 4x | 5.4K | – | 332.2K | 308.0K | matches |
-| small | CPU + NPU + VPU | 13.7K | 87x | 5.4K | 7.8K | 0.5K | 13.3K | matches |
-| stories15M | CPU only | 97,061.0K | 1x | – | – | 97,061.0K | 38,872.8K | matches |
-| stories15M | CPU + NPU | 3,950.6K | 25x | 280.4K | – | 3,670.2K | 3,363.7K | matches |
-| stories15M | CPU + NPU + VPU | 322.4K | 301x | 280.6K | 41.1K | 0.7K | 152.8K | matches |
+| small | CPU only | 1,194.9K | 1x | – | – | 1,194.9K | 912.3K | matches |
+| small | CPU + NPU | 335.9K | 4x | 5.4K | – | 330.5K | 304.6K | matches |
+| small | CPU + NPU + VPU | 14.2K | 84x | 5.4K | 7.8K | 1.0K | 10.2K | matches |
+| stories15M | CPU only | 97,049.7K | 1x | – | – | 97,049.7K | 38,815.7K | matches |
+| stories15M | CPU + NPU | 3,946.1K | 25x | 280.4K | – | 3,665.7K | 3,360.5K | matches |
+| stories15M | CPU + NPU + VPU | 322.8K | 301x | 280.5K | 41.1K | 1.1K | 65.8K | matches |
 
 ## stories15M, 64-token prompt (`LLM_BENCH=1`)
 
 | Configuration | Prefill tokens | Prefill | Decode | To the first new token | Output |
 |---|---:|---:|---:|---:|---|
-| CPU + NPU | 63 | 3,667.1K | 4,570.3K | 235,559.4K | matches |
-| CPU + NPU + VPU | 63 | 154.4K | 329.3K | 10,054.8K | matches |
+| CPU + NPU | 63 | 3,662.7K | 4,561.9K | 235,271.7K | matches |
+| CPU + NPU + VPU | 63 | 67.1K | 329.6K | 4,552.9K | matches |
