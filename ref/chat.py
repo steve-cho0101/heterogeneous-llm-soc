@@ -70,7 +70,7 @@ def main() -> None:
     p.add_argument("--mode", choices=["float", "fixed"], default="fixed")
     p.add_argument("--ask", help="one question, then exit")
     p.add_argument("--system", default=BRIEF)
-    p.add_argument("--model", choices=list(M.CHAT_MODELS), default="smollm2")
+    p.add_argument("--model", choices=list(M.CHAT_MODELS), default="smollm2-360m")
     p.add_argument("--limit", type=int, default=200, help="tokens per answer")
     a = p.parse_args()
     net = make(a.mode, M.get(a.model))
@@ -85,7 +85,7 @@ def main() -> None:
         chat.ask(a.ask, a.limit, show)
         print()
         return
-    print(f"SmolLM2-135M-Instruct, {a.mode} point. An empty line ends.")
+    print(f"{M.CHAT_MODELS[a.model]}, {a.mode} point. An empty line ends.")
     while True:
         try:
             text = input("\n> ").strip()

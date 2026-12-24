@@ -116,7 +116,7 @@ What is the capital of France?  ->  The capital of France is Paris.
 
 ([Design log](docs/design-log.md), steps 19, 20 and 23.)
 
-`make chat` holds a conversation with either: one simulation, earlier messages stay in
+`make chat` holds a conversation with the 360M (`CHAT=smollm2`: the 135M): one simulation, earlier messages stay in
 the SoC's KV cache, and every answer is checked against the reference. Simulated,
 a short answer takes about 1 to 2 minutes. The context is 512 tokens.
 
@@ -257,9 +257,9 @@ git clone --recursive https://github.com/steve-cho0101/heterogeneous-llm-soc
 make models                     # download stories15M and its tokenizer (not committed)
 
 make demo                       # type a prompt, watch it write (STEPS=60 tokens, at most 256)
-make chat-model chat            # download SmolLM2-135M, chat with it (LIMIT=60 tokens per answer)
-make chat-model chat CHAT=smollm2-360m   # the larger one (724 MB): better answers, slower to simulate
-make draft                      # tables of guessed tokens for all models (~10 min); demo and chat use them
+make chat-model chat            # download SmolLM2-360M (724 MB), chat with it (LIMIT=60 tokens per answer)
+make chat-model chat CHAT=smollm2   # the 135M one (270 MB): faster to simulate, weaker answers
+make draft                      # tables of guessed tokens for the downloaded models (~10 min); demo and chat use them
 make llm-sim LLM_VPU=1 LLM_MODEL=stories15M MAX_CYCLES=20000000   # NPU + VPU, ~3 min (LLM_DRAFT=1: guess tokens)
 make llm-sim LLM_NPU=1 LLM_MODEL=stories15M MAX_CYCLES=60000000   # NPU only
 make llm-sim LLM_MODEL=stories15M LLM_STEPS=2 MAX_CYCLES=600000000   # CPU only

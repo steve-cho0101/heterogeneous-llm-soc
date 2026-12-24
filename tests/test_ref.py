@@ -246,7 +246,7 @@ def test_blocks():
     assert [[b.stop - b.start for b in blocks(n)] for n in (176, 1024, 1536, 2560)] == [[176], [1024], [768] * 2, [640] * 4]
 
 
-needs_chat = pytest.mark.skipif(not (M.MODELS / "smollm2/model.safetensors").exists(), reason="run `make chat-model`")
+needs_chat = pytest.mark.skipif(not (M.MODELS / "smollm2/model.safetensors").exists(), reason="run `make chat-model CHAT=smollm2`")
 
 
 @needs_chat
@@ -255,7 +255,7 @@ def test_golden_chat():
     assert (toks[len(CHAT_PROMPT):], h) == CHAT_GOLDEN, (toks, h)
 
 
-@pytest.mark.skipif(not (M.MODELS / "smollm2-360m/model.safetensors").exists(), reason="run `make chat-model CHAT=smollm2-360m`")
+@pytest.mark.skipif(not (M.MODELS / "smollm2-360m/model.safetensors").exists(), reason="run `make chat-model`")
 def test_golden_chat_360m():
     toks, h = fixed_run("smollm2-360m", CHAT_PROMPT, 60)
     assert (toks[len(CHAT_PROMPT):], h) == CHAT_360M_GOLDEN, (toks, h)

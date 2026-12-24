@@ -54,13 +54,13 @@ def test_stories15M(host):
     run(host, "stories", quantize(M.get("stories15M")), tok.encode("Lily wanted a red ball"), 80)
 
 
-@pytest.mark.skipif(not (M.MODELS / "smollm2/model.safetensors").exists(), reason="run `make chat-model`")
+@pytest.mark.skipif(not (M.MODELS / "smollm2/model.safetensors").exists(), reason="run `make chat-model CHAT=smollm2`")
 def test_chat(host):
     from tests.test_ref import CHAT_PROMPT
     run(host, "smollm2", quantize(M.get("smollm2")), CHAT_PROMPT, 60, modes=(False,))
 
 
-@pytest.mark.skipif(not (M.MODELS / "smollm2-360m/model.safetensors").exists(), reason="run `make chat-model CHAT=smollm2-360m`")
+@pytest.mark.skipif(not (M.MODELS / "smollm2-360m/model.safetensors").exists(), reason="run `make chat-model`")
 def test_chat_360m(host):
     from tests.test_ref import CHAT_PROMPT
     run(host, "smollm2-360m", quantize(M.get("smollm2-360m")), CHAT_PROMPT, 50, modes=(False,))

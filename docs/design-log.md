@@ -975,7 +975,7 @@ Right answers in int8:
 - Model sizes are read from the weight file. Simulated memory: 512 MB for this model.
 - `make draft` builds the chat tables from answers to the new prompt, so step 22's 1.33x for
   the 135M became 1.36x. Its processes now share one copy of the weights.
-- `CHAT=smollm2-360m` for `make chat-model`, `ref-chat` and `chat`.
+- `make chat-model`, `ref-chat` and `chat` use the 360M; `CHAT=smollm2` picks the 135M.
 
 ### Checked
 

@@ -17,10 +17,10 @@
 #   make models               download stories15M and its tokenizer (models/)
 #   make ref-test             tests of the Python reference (ops, golden tokens)
 #   make ref-float-check      float reference vs llama2.c's run.c: same text
-#   make chat-model           download SmolLM2-135M-Instruct (270 MB); CHAT=smollm2-360m: the
-#                             360M one (724 MB). ref-chat and chat take CHAT= too
+#   make chat-model           download SmolLM2-360M-Instruct (724 MB); CHAT=smollm2: the
+#                             135M one (270 MB). ref-chat and chat take CHAT= too
 #   make ref-chat             chat with it in the fixed-point reference (no RTL)
-#   make draft                tables of guessed tokens for faster generation (needs both models)
+#   make draft                tables of guessed tokens for faster generation (models downloaded so far)
 #   make ref-compare          fixed point vs float: agreement, sample text
 #
 #   make llm-host             the model program (sw/llm) natively, vs the reference
@@ -202,16 +202,16 @@ PROMPTS := "Once upon a time" "Lily wanted a red ball" "The dragon"
 models:
 	$(PYTHON) scripts/download.py
 
-# The chat model for chat-model, ref-chat and chat: smollm2 (135M) or smollm2-360m
-CHAT ?= smollm2
+# The chat model for chat-model, ref-chat and chat: smollm2-360m or smollm2 (135M)
+CHAT ?= smollm2-360m
 chat-model:
 	$(PYTHON) scripts/download.py $(if $(filter smollm2-360m,$(CHAT)),chat-360m,chat)
 
-# Tables of guesses, for the 360M chat model too if it is there: a few minutes (ref/draft.py)
+# Tables of guesses, for the chat models that are there: a few minutes (ref/draft.py)
 draft:
 	$(PYTHON) scripts/download.py text
 	$(PYTHON) -m ref.draft --model stories15M
-	$(PYTHON) -m ref.draft --model smollm2
+	[ ! -e models/smollm2/model.safetensors ] || $(PYTHON) -m ref.draft --model smollm2
 	[ ! -e models/smollm2-360m/model.safetensors ] || $(PYTHON) -m ref.draft --model smollm2-360m
 
 # Chat with the chat model in the Python fixed-point model

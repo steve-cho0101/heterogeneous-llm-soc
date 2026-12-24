@@ -2,8 +2,8 @@
 """Download stories15M and its tokenizer (llama2.c) into models/, or the chat model.
 
     python3 scripts/download.py            # or: make models
-    python3 scripts/download.py chat       # or: make chat-model (SmolLM2-135M-Instruct, 270 MB)
-    python3 scripts/download.py chat-360m  # or: make chat-model CHAT=smollm2-360m (724 MB)
+    python3 scripts/download.py chat       # or: make chat-model CHAT=smollm2 (SmolLM2-135M-Instruct, 270 MB)
+    python3 scripts/download.py chat-360m  # or: make chat-model (SmolLM2-360M-Instruct, 724 MB)
     python3 scripts/download.py text       # text for the tables of guesses (make draft, 33 MB)
 
 Files are checked against pinned SHA-256 hashes; run.c is only used to check
