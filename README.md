@@ -195,8 +195,9 @@ tokens go wrong without the one in `soc_wait`.
 
 ## Not done
 
-- **FPGA (AWS F2)**: planned in the spec (one clock, `sh_ddr`, a host
-  program), not built. Real DDR bandwidth is unknown: results assume a
+- **FPGA (AWS F2)**: the wrapper and host program are written and pass in
+  simulation with mocks of AWS's parts ([fpga/](fpga/README.md)); not yet built
+  in Vivado or run. Real DDR bandwidth is unknown: results assume a
   memory latency of 30 cycles and one 64-B beat per cycle.
 - **Physical design**: only the core is laid out, with default settings
   (it misses its 7.5 ns target by 0.15 ns); one corner; no SRAM macros.
@@ -244,6 +245,8 @@ make llm-sim LLM_NPU=1 LLM_PROF=1 ...   # NPU build, CPU time per kind of op
 make results                    # all three configurations, both models (~11 min)
 
 make power                      # energy per token (Docker, netlists from scripts/orfs/run.sh)
+
+make f2-test                    # the AWS F2 wrapper with mocks of AWS's parts (~80 s; fpga/README.md)
 
 make soc-test                   # MMIO, copy engine, ordering rules, NPU, VPU
 make soc-test MMIO_LAT=60       # slow MMIO reads: stale reads without the dependency
