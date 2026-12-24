@@ -58,7 +58,7 @@ def put_matrix(img: Image, mat: QMatrix) -> list[int]:
 
 BATCH = 4                     # tokens at a time: NPU + VPU build
 VECTORS = 16 * BATCH          # vectors in the scratch area
-VEC = 4 * 1536                # bytes each (4 * MAX_HIDDEN)
+VEC = 4 * 2560                # bytes each (4 * MAX_HIDDEN)
 
 
 def scratch_bytes(c: M.Config) -> int:
@@ -75,7 +75,7 @@ def build(qm: QModel, prompt: list[int], steps: int, all_logits: bool = False, c
     """chat: no prompt yet, but room for one (LLM_CHAT in sw/llm/llm.h). table: to guess tokens with."""
     c = qm.cfg
     n_blocks = len(qm.layers[0].w2)
-    assert n_blocks <= 2 and max(c.stop) < 32
+    assert n_blocks <= 4 and max(c.stop) < 32
     img = Image()
     emb = put_matrix(img, qm.embedding)
     rms_final = img.put(i32(qm.rms_final))
@@ -90,7 +90,7 @@ def build(qm: QModel, prompt: list[int], steps: int, all_logits: bool = False, c
             words += put_matrix(img, mat)
         layers.append(words)
     layers_off = img.put(i32(np.array(layers).reshape(-1)))
-    w2b = [put_matrix(img, L.w2[1]) for L in qm.layers] if n_blocks == 2 else []
+    w2b = [put_matrix(img, mat) for L in qm.layers for mat in L.w2[1:]]
     w2b_off = img.put(i32(np.array(w2b).reshape(-1))) if w2b else 0
     guesses = [img.put(table.words.astype("<u4").tobytes()), table.bits, table.threshold] if table else [0] * 3
     img.buf += b"\0" * (-len(img.buf) % ALIGN)
@@ -137,7 +137,7 @@ def expected(qm: QModel, prompt: list[int], steps: int, all_logits: bool = False
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--model", default="small")
-    p.add_argument("--prompt", help="text (stories15M), or a question (smollm2: the chat format is added)")
+    p.add_argument("--prompt", help="text (stories15M), or a question (chat models: the chat format is added)")
     p.add_argument("--prompt-tokens", help="comma-separated token ids")
     p.add_argument("--steps", type=int, default=8)
     p.add_argument("--all-logits", action="store_true", help="logits at prompt positions too")
@@ -148,10 +148,10 @@ def main() -> None:
     qm = quantize(M.get(a.model))
     if a.prompt_tokens:
         prompt = [int(t) for t in a.prompt_tokens.split(",")]
-    elif a.prompt and a.model == "smollm2":
+    elif a.prompt and a.model in M.CHAT_MODELS:
         from .chat import turn
         from .tokenizer import BpeTokenizer
-        prompt = turn(BpeTokenizer(M.MODELS / "smollm2/tokenizer.json"), a.prompt)
+        prompt = turn(BpeTokenizer(M.MODELS / a.model / "tokenizer.json"), a.prompt)
     elif a.prompt:
         from .tokenizer import Tokenizer
         prompt = Tokenizer(M.MODELS / "tokenizer.bin", qm.cfg.vocab_size).encode(a.prompt)

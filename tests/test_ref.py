@@ -197,6 +197,13 @@ SMALL_CHAT_GOLDEN = ([
     438, 229, 283, 472, 396, 17, 140, 306, 306, 306, 306, 306, 306, 382, 462, 438, 438, 438,
     438, 438, 438, 438, 438, 438, 438, 438, 438, 438],
     "67bf2729d079bf70")
+# ... and the 360M chat model's (15 heads share 5 K/V heads, FFN vectors in 4 blocks)
+SMALL_CHAT4_GOLDEN = ([
+    1, 483, 321, 351, 459, 297, 397, 427, 117, 31, 155, 148, 447, 467, 5, 257, 421, 69, 408,
+    63, 241, 418, 157, 176, 144, 369, 132, 507, 229, 246, 259, 299, 221, 474, 296, 212, 137,
+    70, 70, 70, 70, 474, 490, 490, 490, 490, 23, 59, 347, 113, 60, 430, 327, 195, 59, 220,
+    498, 378, 99, 460, 460, 460, 476, 59, 465],
+    "7cd8386725acc71f")
 TOKENS = [1589, 506, 216, 34, 27, 34, 446, 216, 33, 34, 35, 36, 28, 37366, 8866, 1792, 216, 33]
 TOKENS += [34, 216, 10907]
 # "What is the capital of France?" -> "The capital of France is Paris."
@@ -207,6 +214,7 @@ CHAT_PROMPT = [
 CHAT_GOLDEN = ([
     504, 3575, 282, 4649, 314, 7042, 30],
     "2920179e0aac5ff0")
+CHAT_360M_GOLDEN = (CHAT_GOLDEN[0], "6cc7e5f766fff98c")      # the same answer
 
 
 def test_golden_small():
@@ -227,6 +235,17 @@ def test_golden_small_chat():
     assert got == SMALL_CHAT_GOLDEN, got
 
 
+def test_golden_small_chat4():
+    got = fixed_run("small_chat4", SMALL_PROMPT, 64)
+    assert got == SMALL_CHAT4_GOLDEN, got
+
+
+def test_blocks():
+    """W2's blocks: equal, at most 1024, whole 64-byte beats, as few as possible."""
+    from ref.quantize import blocks
+    assert [[b.stop - b.start for b in blocks(n)] for n in (176, 1024, 1536, 2560)] == [[176], [1024], [768] * 2, [640] * 4]
+
+
 needs_chat = pytest.mark.skipif(not (M.MODELS / "smollm2/model.safetensors").exists(), reason="run `make chat-model`")
 
 
@@ -234,6 +253,12 @@ needs_chat = pytest.mark.skipif(not (M.MODELS / "smollm2/model.safetensors").exi
 def test_golden_chat():
     toks, h = fixed_run("smollm2", CHAT_PROMPT, 60)
     assert (toks[len(CHAT_PROMPT):], h) == CHAT_GOLDEN, (toks, h)
+
+
+@pytest.mark.skipif(not (M.MODELS / "smollm2-360m/model.safetensors").exists(), reason="run `make chat-model CHAT=smollm2-360m`")
+def test_golden_chat_360m():
+    toks, h = fixed_run("smollm2-360m", CHAT_PROMPT, 60)
+    assert (toks[len(CHAT_PROMPT):], h) == CHAT_360M_GOLDEN, (toks, h)
 
 
 @needs_chat

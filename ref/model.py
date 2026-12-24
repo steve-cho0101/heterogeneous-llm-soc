@@ -1,5 +1,5 @@
 """Float weights: llama2.c's checkpoint format (run.c, memory_map_weights),
-SmolLM2-135M-Instruct (safetensors), and the small random models used for long
+SmolLM2-Instruct, 135M and 360M (safetensors), and the small random models used for long
 simulations."""
 
 import dataclasses
@@ -93,14 +93,20 @@ def save(w: Weights, path: pathlib.Path) -> None:
     path.write_bytes(b"".join(parts))
 
 
+CHAT_MODELS = {"smollm2": "SmolLM2-135M-Instruct", "smollm2-360m": "SmolLM2-360M-Instruct"}
+
+
 def from_smollm2(path: pathlib.Path, seq_len: int = 512) -> Weights:
-    """SmolLM2-135M-Instruct. Its RoPE rotates elements (j, j + hs/2) of a head;
+    """SmolLM2-Instruct, 135M or 360M (sizes from the file). Its RoPE rotates elements (j, j + hs/2) of a head;
     ours rotates (2j, 2j + 1), so the rows of Wq and Wk are reordered."""
     raw = np.memmap(path, np.uint8, "r")
     (n,) = struct.unpack("<Q", raw[:8].tobytes())
     head = json.loads(raw[8:8 + n].tobytes())
-    c = Config(dim=576, hidden_dim=1536, n_layers=30, n_heads=9, n_kv_heads=3, vocab_size=49152,
-               seq_len=seq_len, rope_theta=100000.0, stop=(0, 1, 2))      # endoftext, im_start, im_end
+    vocab, dim = head["model.embed_tokens.weight"]["shape"]
+    layer0 = "model.layers.0."
+    c = Config(dim=dim, hidden_dim=head[layer0 + "mlp.gate_proj.weight"]["shape"][0],
+               n_layers=sum(k.endswith("mlp.gate_proj.weight") for k in head), n_heads=dim // 64,
+               n_kv_heads=head[layer0 + "self_attn.k_proj.weight"]["shape"][0] // 64, vocab_size=vocab, seq_len=seq_len, rope_theta=100000.0, stop=(0, 1, 2))      # endoftext, im_start, im_end
     hs = c.head_size
 
     def get(name):
@@ -132,6 +138,9 @@ SMALL = Config(dim=64, hidden_dim=176, n_layers=2, n_heads=4, n_kv_heads=4, voca
 # The chat model's structure: shared K/V heads, and a hidden size over the units' 1024 elements
 SMALL_CHAT = Config(dim=96, hidden_dim=1152, n_layers=2, n_heads=6, n_kv_heads=2, vocab_size=512, seq_len=64,
                     rope_theta=100000.0)
+# ... and the 360M one's: 15 heads share 5, and W2 in 4 blocks
+SMALL_CHAT4 = Config(dim=240, hidden_dim=2560, n_layers=2, n_heads=15, n_kv_heads=5, vocab_size=512, seq_len=64,
+                     rope_theta=100000.0)
 
 
 def random_model(cfg: Config = SMALL, seed: int = 0) -> Weights:
@@ -149,16 +158,18 @@ def random_model(cfg: Config = SMALL, seed: int = 0) -> Weights:
 
 
 def get(name: str) -> Weights:
-    """'stories15M' or 'smollm2' (downloaded by scripts/download.py), or 'small' or
-    'small_chat' (random, seed 0)."""
+    """'stories15M' or a chat model (downloaded by scripts/download.py), or 'small',
+    'small_chat' or 'small_chat4' (random, seed 0)."""
     if name == "small":
         return random_model()
     if name == "small_chat":
         return random_model(SMALL_CHAT)
-    if name == "smollm2":
-        path = MODELS / "smollm2/model.safetensors"
+    if name == "small_chat4":
+        return random_model(SMALL_CHAT4)
+    if name in CHAT_MODELS:
+        path = MODELS / name / "model.safetensors"
         if not path.exists():
-            raise SystemExit(f"{path} missing: run `make chat-model`")
+            raise SystemExit(f"{path} missing: run `make chat-model CHAT={name}`")
         return from_smollm2(path)
     path = MODELS / f"{name}.bin"
     if not path.exists():

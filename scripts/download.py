@@ -3,6 +3,7 @@
 
     python3 scripts/download.py            # or: make models
     python3 scripts/download.py chat       # or: make chat-model (SmolLM2-135M-Instruct, 270 MB)
+    python3 scripts/download.py chat-360m  # or: make chat-model CHAT=smollm2-360m (724 MB)
     python3 scripts/download.py text       # text for the tables of guesses (make draft, 33 MB)
 
 Files are checked against pinned SHA-256 hashes; run.c is only used to check
@@ -29,6 +30,14 @@ CHAT_FILES = {
     "smollm2/tokenizer.json": (f"{SMOLLM2}/tokenizer.json",
                                "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c"),
 }
+SMOLLM2_360M = ("https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct/resolve/"
+                "a10cc1512eabd3dde888204e902eca88bddb4951")
+CHAT_360M_FILES = {
+    "smollm2-360m/model.safetensors": (f"{SMOLLM2_360M}/model.safetensors",
+                                       "e6bffe7435d7ddc10fd3b9a9efd429dafbacb1cb17015fb5562664e7532bf86e"),
+    "smollm2-360m/tokenizer.json": (f"{SMOLLM2_360M}/tokenizer.json",
+                                    "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c"),
+}
 
 TEXT_FILES = {
     "text/tinystories.txt": ("https://huggingface.co/datasets/roneneldan/TinyStories/resolve/"
@@ -48,7 +57,8 @@ def main() -> None:
     out = pathlib.Path(__file__).resolve().parent.parent / "models"
     out.mkdir(exist_ok=True)
     bad = False
-    for name, (url, want) in {"chat": CHAT_FILES, "text": TEXT_FILES}.get("".join(sys.argv[1:]), FILES).items():
+    for name, (url, want) in {"chat": CHAT_FILES, "chat-360m": CHAT_360M_FILES,
+                              "text": TEXT_FILES}.get("".join(sys.argv[1:]), FILES).items():
         path = out / name
         path.parent.mkdir(exist_ok=True)
         if not path.exists():

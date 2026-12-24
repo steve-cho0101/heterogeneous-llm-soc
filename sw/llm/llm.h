@@ -23,7 +23,7 @@ typedef struct {
     uint32_t scratch, scratch_bytes;            // free area after the image
     uint32_t flags;                             // LLM_ALL_LOGITS, LLM_CHAT
     uint32_t n_kv_heads;                        // K and V heads; n_heads / n_kv_heads heads share one
-    uint32_t ffn_blocks, w2b;                   // 2: W2's second half of columns, n_layers x llm_matrix_t
+    uint32_t ffn_blocks, w2b;                   // W2 in 1 to 4 blocks of columns; w2b: those after the first, [layer][block - 1] llm_matrix_t
     uint32_t stop;                              // bit t: generating token t ends the run
     uint32_t turn;                              // LLM_CHAT: goes up when the host has written the next message
     uint32_t draft, draft_bits, draft_threshold; // table of guesses (draft.h); 0: none

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Chat with SmolLM2-135M-Instruct on the simulated SoC (make chat).
+"""Chat with SmolLM2-Instruct, 135M or 360M, on the simulated SoC (make chat).
 
-    python3 scripts/chat.py <simulator> <llm_demo.hex> <tokens per answer>
+    python3 scripts/chat.py <simulator> <llm_demo.hex> <tokens per answer> <smollm2 | smollm2-360m>
 
 One simulation runs for the whole conversation: each message is written into
 the SoC's memory (tb/soc_tb.sv, +CHAT), and the earlier ones stay in its KV
@@ -16,22 +16,21 @@ import time
 
 from demo import CLOCK, ROOT, guesses, sim_lines, style
 from ref import export, model as M
-from ref.chat import Chat, turn
+from ref.chat import BRIEF, Chat, turn
 from ref.fixed_model import FixedModel
 from ref.tokenizer import BpeTokenizer
 
-IMAGE = ROOT / "build/llm/smollm2_chat.img"
 TTY = sys.stdout.isatty()
 
 
 class SimChat:
-    def __init__(self, sim, hexf, tok, seq_len):
+    def __init__(self, sim, hexf, image, tok, seq_len):
         self.tok, self.seq_len = tok, seq_len
         self.at = 0                     # tokens in the KV cache
         self.unfed = []                 # an answer's last token, if the limit cut it
         r, w = os.pipe()
         self.stdin = os.fdopen(w, "w")
-        self.lines = sim_lines([sim, f"+HEX={hexf}", f"+IMAGE={IMAGE}", "+CHAT", "+MAX_CYCLES=100000000000"], stdin=r)
+        self.lines = sim_lines([sim, f"+HEX={hexf}", f"+IMAGE={image}", "+CHAT", "+MAX_CYCLES=100000000000"], stdin=r)
         self.log = []
         self.marks = self._until_asked(lambda toks, pos: None)[1]
         os.close(r)
@@ -57,7 +56,7 @@ class SimChat:
 
     def ask(self, text, limit, on_token, on_read):
         """The answer's tokens and the marks; None if the conversation is full."""
-        new = self.unfed + turn(self.tok, text, first=self.at == 0)
+        new = self.unfed + turn(self.tok, text, first=self.at == 0, system=BRIEF)
         n = self.at + len(new)
         if n >= self.seq_len:
             return None
@@ -91,23 +90,25 @@ class SimChat:
 
 
 def main():
-    if len(sys.argv) != 4:
+    if len(sys.argv) != 5 or sys.argv[4] not in M.CHAT_MODELS:
         sys.exit(__doc__)
     sim, hexf, limit = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    model = sys.argv[4]
+    image = ROOT / f"build/llm/{model}_chat.img"
     once = os.environ.get("PROMPT")
-    weights = M.get("smollm2")          # (exits if it is not downloaded)
-    print("Loading SmolLM2-135M-Instruct ...", flush=True)
+    weights = M.get(model)        # (exits if it is not downloaded)
+    print(f"Loading {M.CHAT_MODELS[model]} ...", flush=True)
     qm = export.quantize(weights)
     del weights
-    data = export.build(qm, [], 0, chat=True, table=guesses("smollm2"))
-    IMAGE.parent.mkdir(parents=True, exist_ok=True)
-    if not IMAGE.exists() or IMAGE.read_bytes() != data:
-        IMAGE.write_bytes(data)
+    data = export.build(qm, [], 0, chat=True, table=guesses(model))
+    image.parent.mkdir(parents=True, exist_ok=True)
+    if not image.exists() or image.read_bytes() != data:
+        image.write_bytes(data)
     del data
-    tok = BpeTokenizer(M.MODELS / "smollm2/tokenizer.json")
+    tok = BpeTokenizer(M.MODELS / model / "tokenizer.json")
 
     def start():
-        return SimChat(sim, hexf, tok, qm.cfg.seq_len), Chat(FixedModel(qm), tok)
+        return SimChat(sim, hexf, image, tok, qm.cfg.seq_len), Chat(FixedModel(qm), tok, BRIEF)
 
     chat, ref = start()
     if not once:

@@ -42,6 +42,11 @@ def test_small_chat(host):
     run(host, "small_chat", quantize(M.get("small_chat")), SMALL_PROMPT, 64)
 
 
+def test_small_chat4(host):
+    from tests.test_ref import SMALL_PROMPT
+    run(host, "small_chat4", quantize(M.get("small_chat4")), SMALL_PROMPT, 64)
+
+
 @pytest.mark.skipif(not (M.MODELS / "stories15M.bin").exists(), reason="run `make models`")
 def test_stories15M(host):
     from ref.tokenizer import Tokenizer
@@ -53,3 +58,9 @@ def test_stories15M(host):
 def test_chat(host):
     from tests.test_ref import CHAT_PROMPT
     run(host, "smollm2", quantize(M.get("smollm2")), CHAT_PROMPT, 60, modes=(False,))
+
+
+@pytest.mark.skipif(not (M.MODELS / "smollm2-360m/model.safetensors").exists(), reason="run `make chat-model CHAT=smollm2-360m`")
+def test_chat_360m(host):
+    from tests.test_ref import CHAT_PROMPT
+    run(host, "smollm2-360m", quantize(M.get("smollm2-360m")), CHAT_PROMPT, 50, modes=(False,))

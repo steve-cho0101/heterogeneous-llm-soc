@@ -340,7 +340,7 @@ As built:
 13. Prompt tokens before the last skip the classifier; prefill and decode
     measured apart (done: `LLM_BENCH=1`)
 14. Matmul mode: 4 NPU banks, the prompt 4 tokens at a time (done)
-15. Later steps (4-bit test, energy, clock gating, overlap, chat model,
+15. Later steps (4-bit test, energy, clock gating, overlap, chat models,
     guessed tokens): design log, steps 15 to 22
 
 ## Open questions

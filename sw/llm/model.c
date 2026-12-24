@@ -26,11 +26,11 @@
 #endif
 
 // The NPU + VPU build and the native one also run the chat model: heads that
-// share K and V, and FFN vectors over the units' 1024 elements, in two blocks
+// share K and V, and FFN vectors over the units' 1024 elements, in up to 4 blocks
 #if defined(LLM_VPU) || !defined(__riscv)
 #define CHAT 1
-#define MAX_DIM    576
-#define MAX_HIDDEN 1536
+#define MAX_DIM    960
+#define MAX_HIDDEN 2560
 #define MAX_SEQ    512
 #define MAX_HEADS  16
 #else
@@ -61,7 +61,7 @@ static inline int stops(int32_t token) {
 }
 // Layer l's W2, block b
 static inline const llm_matrix_t *w2_block(const llm_layer_t *L, int l, int b) {
-    return b ? AT(const llm_matrix_t *, H->w2b) + l : &L->w2;
+    return b ? AT(const llm_matrix_t *, H->w2b) + l * (blocks() - 1) + b - 1 : &L->w2;
 }
 
 // LLM_PROF (with LLM_NPU): cycles per kind of work, printed at the end
@@ -476,7 +476,7 @@ void llm_run(void) {
     const uint32_t NK = CHAT ? H->n_kv_heads : NH, KD = CHAT ? NK * HS : D_;
     if (H->magic != LLM_MAGIC || D_ > MAX_DIM || H->hidden > MAX_HIDDEN || S > MAX_SEQ ||
         NH > MAX_HEADS || NH * A64(HS) > VEC || HS % 16 || S % 64 ||
-        (CHAT && (H->ffn_blocks < 1 || H->ffn_blocks > 2 || !NK || NK > NH))) {
+        (CHAT && (H->ffn_blocks < 1 || H->ffn_blocks > 4 || !NK || NK > NH))) {
         puts_("bad image\n");
         return;
     }

@@ -17,20 +17,21 @@
 #   make models               download stories15M and its tokenizer (models/)
 #   make ref-test             tests of the Python reference (ops, golden tokens)
 #   make ref-float-check      float reference vs llama2.c's run.c: same text
-#   make chat-model           download SmolLM2-135M-Instruct (270 MB)
+#   make chat-model           download SmolLM2-135M-Instruct (270 MB); CHAT=smollm2-360m: the
+#                             360M one (724 MB). ref-chat and chat take CHAT= too
 #   make ref-chat             chat with it in the fixed-point reference (no RTL)
 #   make draft                tables of guessed tokens for faster generation (needs both models)
 #   make ref-compare          fixed point vs float: agreement, sample text
 #
 #   make llm-host             the model program (sw/llm) natively, vs the reference
 #   make llm-sim              ... on the SoC in simulation: output vs the reference,
-#                             cycles per token (LLM_MODEL=small|stories15M|smollm2,
+#                             cycles per token (LLM_MODEL=small|stories15M|smollm2|smollm2-360m,
 #                             LLM_STEPS=8, LLM_PROMPT=<text or ids>; LLM_BENCH=1: a
 #                             64-token prompt; LLM_ALL=1: logits at prompt positions too;
 #                             LLM_DRAFT=1: guess tokens, with LLM_VPU=1)
 #   make demo                 type a prompt, watch the simulated SoC write the story
 #                             (STEPS=60 tokens with the prompt, at most 256; PROMPT="...")
-#   make chat                 chat with SmolLM2-135M on the simulated SoC (make chat-model first;
+#   make chat                 chat with SmolLM2 on the simulated SoC (make chat-model first;
 #                             LIMIT=60 tokens per answer; PROMPT="..." asks once)
 #   make draft-test           guessed tokens on the RTL, with the small models
 #   make results              cycles per token, three configurations, both models
@@ -63,7 +64,7 @@ MSHRS       ?= 4
 WIDTH       ?= 2
 MMIO_LAT    ?= 2
 MEM_QUEUE   ?= 64
-MEM_MB      ?= $(if $(filter smollm2,$(LLM_MODEL)),256,64)
+MEM_MB      ?= $(if $(filter smollm2-360m,$(LLM_MODEL)),512,$(if $(filter smollm2,$(LLM_MODEL)),256,64))
 TRACE       ?= 1
 
 RISCV_PREFIX ?= riscv64-unknown-elf-
@@ -201,18 +202,21 @@ PROMPTS := "Once upon a time" "Lily wanted a red ball" "The dragon"
 models:
 	$(PYTHON) scripts/download.py
 
+# The chat model for chat-model, ref-chat and chat: smollm2 (135M) or smollm2-360m
+CHAT ?= smollm2
 chat-model:
-	$(PYTHON) scripts/download.py chat
+	$(PYTHON) scripts/download.py $(if $(filter smollm2-360m,$(CHAT)),chat-360m,chat)
 
-# Tables of guesses for both models: a few minutes (ref/draft.py)
+# Tables of guesses, for the 360M chat model too if it is there: a few minutes (ref/draft.py)
 draft:
 	$(PYTHON) scripts/download.py text
 	$(PYTHON) -m ref.draft --model stories15M
 	$(PYTHON) -m ref.draft --model smollm2
+	[ ! -e models/smollm2-360m/model.safetensors ] || $(PYTHON) -m ref.draft --model smollm2-360m
 
-# Chat with SmolLM2-135M-Instruct in the Python fixed-point model
+# Chat with the chat model in the Python fixed-point model
 ref-chat:
-	@$(PYTHON) -m ref.chat
+	@$(PYTHON) -m ref.chat --model $(CHAT)
 
 ref-test:
 	$(PYTHON) -m pytest tests -q
@@ -260,18 +264,18 @@ LLM_DRAFT  ?= 0
 # 64 prompt tokens: 63 prefill positions, then 8 with logits
 ifeq ($(LLM_BENCH),1)
 LLM_STEPS  ?= 71
-ifneq ($(filter small small_chat,$(LLM_MODEL)),)
+ifneq ($(filter small%,$(LLM_MODEL)),)
 LLM_PROMPT ?= $(shell echo 1 $$(seq 3 65) | tr ' ' ',')
 else
 LLM_PROMPT ?= Once upon a time there was a little girl named Lily. She loved to play outside in the park with her dog Max. One sunny day they found a big red ball under a tree. Lily threw the ball and Max ran to get it. They played all day and then they went home to eat
 endif
 endif
-ifeq ($(LLM_MODEL),smollm2)
+ifneq ($(filter smollm2%,$(LLM_MODEL)),)
 LLM_PROMPT ?= What is the capital of France?
 LLM_STEPS  ?= 45
 endif
 LLM_STEPS  ?= 8
-ifneq ($(filter small small_chat,$(LLM_MODEL)),)
+ifneq ($(filter small%,$(LLM_MODEL)),)
 LLM_PROMPT ?= 1,483,321,351
 else
 LLM_PROMPT ?= Once upon a time
@@ -290,7 +294,7 @@ LLM_HDR    := sw/llm/llm.h sw/llm/ops.h sw/llm/draft.h sw/llm/draft.c
 $(LLM_IMG): ref/*.py
 	@mkdir -p $(dir $@)
 	$(PYTHON) -m ref.export --model $(LLM_MODEL) --steps $(LLM_STEPS) -o $@ \
-	  $(if $(filter small small_chat,$(LLM_MODEL)),--prompt-tokens "$(LLM_PROMPT)",--prompt "$(LLM_PROMPT)") \
+	  $(if $(filter small%,$(LLM_MODEL)),--prompt-tokens "$(LLM_PROMPT)",--prompt "$(LLM_PROMPT)") \
 	  $(if $(filter 1,$(LLM_ALL)),--all-logits) $(if $(filter 1,$(LLM_DRAFT)),--draft)
 
 $(BUILD)/llm/host: sw/llm/host.c $(LLM_SRC) $(LLM_HDR)
@@ -327,11 +331,11 @@ llm-host: $(BUILD)/llm/host $(LLM_IMG)
 
 # A faster simulator for make demo and make chat: no waves, and compiled twice,
 # the second time with a profile of the first (clang; without it, once)
-FAST_DIR  := $(BUILD)/sim/fast_$(RTL_HASH)
+FAST_DIR  := $(BUILD)/sim/fast512_$(RTL_HASH)
 FAST_BIN  := $(FAST_DIR)/Vsoc_tb
 PROFDATA  := $(shell xcrun -f llvm-profdata 2>/dev/null || command -v llvm-profdata)
 TRAIN_IMG := $(BUILD)/llm/small_chat_train.img
-FAST_SIM   = $(VERILATOR) --binary $(VERILATOR_FLAGS) -Wno-BLKSEQ -O3 --top-module soc_tb -GMEM_MB=256 \
+FAST_SIM   = $(VERILATOR) --binary $(VERILATOR_FLAGS) -Wno-BLKSEQ -O3 --top-module soc_tb -GMEM_MB=512 \
   -MAKEFLAGS OPT_FAST=-O2 --Mdir $(1) -o Vsoc_tb $(2) $(RTL) $(TB) > $(1).log 2>&1 || (tail -20 $(1).log; exit 1)
 
 $(TRAIN_IMG): ref/*.py
@@ -359,19 +363,19 @@ export PROMPT
 demo: $(FAST_BIN) $(BUILD)/sw/llm_demo.hex
 	@$(PYTHON) scripts/demo.py $(FAST_BIN) $(BUILD)/sw/llm_demo.hex $(STEPS)
 
-# Chat with SmolLM2-135M-Instruct on the simulated SoC (LIMIT: tokens per answer)
+# Chat with the chat model on the simulated SoC (LIMIT: tokens per answer)
 LIMIT ?= 60
 chat: $(FAST_BIN) $(BUILD)/sw/llm_demo.hex
-	@$(PYTHON) scripts/chat.py $(FAST_BIN) $(BUILD)/sw/llm_demo.hex $(LIMIT)
+	@$(PYTHON) scripts/chat.py $(FAST_BIN) $(BUILD)/sw/llm_demo.hex $(LIMIT) $(CHAT)
 
 llm-prep: $(SIM_BIN) $(BUILD)/sw/$(LLM_ELF).hex $(LLM_IMG)
 
 # Guessed tokens on the RTL: small models, wrong guesses at every place, runs ending mid-batch
 draft-test:
 	@$(MAKE) -s llm-prep LLM_VPU=1 LLM_DRAFT=1 LLM_STEPS=57
-	@for m in small small_chat; do for s in 57 58 59 60; do \
+	@for m in small small_chat small_chat4; do for s in 57 58 59 60; do \
 	  $(MAKE) -s llm-sim LLM_VPU=1 LLM_DRAFT=1 LLM_MODEL=$$m LLM_STEPS=$$s MAX_CYCLES=20000000 > $(BUILD)/llm/draft_$$m$$s.txt 2>&1 & done; done; wait; \
-	for m in small small_chat; do for s in 57 58 59 60; do \
+	for m in small small_chat small_chat4; do for s in 57 58 59 60; do \
 	  grep -q "output matches" $(BUILD)/llm/draft_$$m$$s.txt && echo "ok $$m $$s: `grep decode: $(BUILD)/llm/draft_$$m$$s.txt`" \
 	  || { echo "FAIL $$m $$s"; bad=1; }; done; done; [ -z "$$bad" ]
 
@@ -389,7 +393,7 @@ llm-sim: $(SIM_BIN) $(BUILD)/sw/$(LLM_ELF).hex $(LLM_IMG)
 	  +MAX_CYCLES=$(MAX_CYCLES) +SEED=$(SEED) > $(BUILD)/llm/$(LLM_RUN).log || (tail -5 $(BUILD)/llm/$(LLM_RUN).log; exit 1)
 	@grep -E "^cycles=" $(BUILD)/llm/$(LLM_RUN).log
 	$(PYTHON) scripts/llm_report.py $(BUILD)/llm/$(LLM_RUN).log $(BUILD)/llm/$(LLM_RUN).soc.out $(LLM_IMG:.img=.expected) \
-	  $(if $(filter small small_chat,$(LLM_MODEL)),,$(if $(filter smollm2,$(LLM_MODEL)),models/smollm2/tokenizer.json,models/tokenizer.bin))
+	  $(if $(filter small%,$(LLM_MODEL)),,$(if $(filter smollm2%,$(LLM_MODEL)),models/$(LLM_MODEL)/tokenizer.json,models/tokenizer.bin))
 
 clean:
 	rm -rf $(BUILD) wave.vcd

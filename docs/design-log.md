@@ -931,3 +931,57 @@ Decisions as they were made: problem, options, choice, result.
 - `make draft-test`: tables with a quarter of the entries wrong, runs ending mid-batch. All
   7 planted bugs are caught. A first version missed two: its table almost never guessed wrong.
 - Not measured: energy. It should drop with the cycles.
+
+## Step 23: a larger chat model (SmolLM2-360M)
+
+- **Problem**: the 135M model is often wrong on easy questions.
+- **Options**: 360M, same structure; Qwen2.5-0.5B (bias terms, another tokenizer);
+  SmolLM2-1.7B (vectors of 2048, over the units' 1024).
+- **Choice**: SmolLM2-360M-Instruct. **No RTL change.**
+
+| | 135M | 360M |
+|---|---:|---:|
+| Perplexity, neutral text, float -> int8 | 16.26 -> 17.15 (+5.5%) | 11.81 -> 12.39 (+4.9%) |
+| Same argmax as float, answers | 92.4% | 95.1% |
+| Largest activation (Q16.16 holds 32,768) | 25,714 | 22,836 |
+| Cycles per generated token | 2.45M | 6.25M |
+| Tokens per second at 131 MHz | 53 | 21 |
+| Question (37 tokens) to the first new token | 208 ms | 520 ms |
+| Speedup from guessing, 60 held-out prompts | 1.36x | 1.33x |
+| ... slowest, median, fastest prompt | 0.98x, 1.30x, 2.86x | 1.03x, 1.25x, 2.81x |
+| Tokens per second with guessing | about 73 | about 28 |
+
+### The system prompt matters more than the size
+
+With the models' default prompt, the 360M often refuses ("as an AI, I can't perform
+calculations"). The float model does too; int8 makes it worse (22 sums right, float 38).
+Right answers in int8:
+
+| System prompt | 135M, 60 sums | 360M, 60 sums | 135M, 40 facts | 360M, 40 facts |
+|---|---:|---:|---:|---:|
+| Default ("... named SmolLM, trained by Hugging Face") | 21 | 22 | 30 | 28 |
+| "You are a helpful assistant." | 26 | 41 | 34 | 40 |
+| "Answer the question directly and briefly." (chosen) | 33 | **46** | 33 | **40** |
+
+- `make chat` and `make ref-chat` use the chosen prompt, for both models. `make llm-sim`
+  keeps the default, so its numbers compare with step 20's.
+- The prompts were chosen on these same questions: expect a little less on others.
+- 2-digit multiplication still fails (1 of 10).
+
+### What changed
+
+- FFN vectors of 2560: W2 in up to 4 blocks (`w2b` holds those after the first). 2560 / 3 is
+  not whole, so 4 blocks of 640.
+- Model sizes are read from the weight file. Simulated memory: 512 MB for this model.
+- `make draft` builds the chat tables from answers to the new prompt, so step 22's 1.33x for
+  the 135M became 1.36x. Its processes now share one copy of the weights.
+- `CHAT=smollm2-360m` for `make chat-model`, `ref-chat` and `chat`.
+
+### Checked
+
+- Float logits within 0.0001 of the official library.
+- RTL tokens and logit hash equal the reference. With guessing, tokens and pass counts too
+  (3 held-out prompts per model), and a two-turn `make chat`.
+- `small_chat4`, a random model of the same structure (15 heads share 5, 4 blocks): six
+  memory and core configurations, every logit, `make draft-test`. Three planted bugs (same
+  block twice, wrong layer stride, wrong shared head) give wrong tokens.

@@ -21,6 +21,10 @@ import os
 import random
 import struct
 
+if __name__ == "__main__":                  # one thread per process; read when numpy loads
+    for _v in ("OPENBLAS_NUM", "OMP_NUM", "MKL_NUM", "VECLIB_MAXIMUM"):
+        os.environ[_v + "_THREADS"] = "1"
+
 import numpy as np
 
 from . import model as M
@@ -193,15 +197,18 @@ def _start(model):
     from .run import make
     from .tokenizer import BpeTokenizer, Tokenizer
     net = make("fixed", M.get(model))
+    qm = net.qm                             # weights as float32 now, so that the processes share them
+    for m in [qm.embedding] + [m for L in qm.layers for m in (L.wq, L.wk, L.wv, L.wo, L.w1, *L.w2, L.w3)]:
+        m.f
     tok = (Tokenizer(M.MODELS / "tokenizer.bin", net.cfg.vocab_size) if model == "stories15M"
-           else BpeTokenizer(M.MODELS / "smollm2/tokenizer.json"))
+           else BpeTokenizer(M.MODELS / model / "tokenizer.json"))
 
 
 def _answer(prompt):
     """Prompt length and all tokens of a greedy run."""
-    from .chat import turn
+    from .chat import BRIEF, turn
     from .run import generate
-    ids = tok.encode(prompt) if net.cfg.vocab_size == 32000 else turn(tok, prompt)
+    ids = tok.encode(prompt) if net.cfg.vocab_size == 32000 else turn(tok, prompt, system=BRIEF)
     return len(ids), generate(net, ids, min(net.cfg.seq_len, len(ids) + 160))
 
 
@@ -211,15 +218,14 @@ def _encode(text):
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--model", choices=["stories15M", "smollm2"], required=True)
+    p.add_argument("--model", choices=["stories15M", *M.CHAT_MODELS], required=True)
     p.add_argument("--answers", type=int, default=240, help="prompts the model answers, held-out ones included")
     p.add_argument("--texts", type=int, default=12000)
     p.add_argument("--jobs", type=int, default=max(1, (mp.cpu_count() or 2) - 4))
     a = p.parse_args()
     pairs = sources(a.model)
-    for v in ("OPENBLAS", "OMP", "MKL", "VECLIB_MAXIMUM"):     # one thread per process
-        os.environ[v + ("_THREADS" if v.startswith("VEC") else "_NUM_THREADS")] = "1"
-    with mp.get_context("spawn").Pool(a.jobs, _start, (a.model,)) as pool:
+    _start(a.model)
+    with mp.get_context("fork").Pool(a.jobs) as pool:
         texts = pool.map(_encode, [t for _, t in pairs[HELD_OUT:HELD_OUT + a.texts]], chunksize=50)
         runs = pool.map(_answer, [q for q, _ in pairs[:a.answers]], chunksize=1)
     entries = count([(t, 1, 1) for t in texts] + [(t, k, 3) for k, t in runs[HELD_OUT:]])

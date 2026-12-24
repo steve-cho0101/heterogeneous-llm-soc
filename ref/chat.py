@@ -1,4 +1,4 @@
-"""Chat with SmolLM2-135M-Instruct in the fixed-point model (or float).
+"""Chat with SmolLM2-Instruct (135M or 360M) in the fixed-point model (or float).
 
     python3 -m ref.chat                              # or: make ref-chat
     python3 -m ref.chat --ask "What is the capital of France?" --mode float
@@ -16,6 +16,8 @@ from .run import make
 from .tokenizer import BpeTokenizer
 
 SYSTEM = "You are a helpful AI assistant named SmolLM, trained by Hugging Face"    # the model's default
+# For make chat: with the default, the models (360M above all) often refuse easy questions
+BRIEF = "Answer the question directly and briefly."
 
 
 def turn(tok: BpeTokenizer, text: str, first: bool = True, system: str = SYSTEM) -> list[int]:
@@ -67,11 +69,12 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--mode", choices=["float", "fixed"], default="fixed")
     p.add_argument("--ask", help="one question, then exit")
-    p.add_argument("--system", default=SYSTEM)
+    p.add_argument("--system", default=BRIEF)
+    p.add_argument("--model", choices=list(M.CHAT_MODELS), default="smollm2")
     p.add_argument("--limit", type=int, default=200, help="tokens per answer")
     a = p.parse_args()
-    net = make(a.mode, M.get("smollm2"))
-    tok = BpeTokenizer(M.MODELS / "smollm2/tokenizer.json")
+    net = make(a.mode, M.get(a.model))
+    tok = BpeTokenizer(M.MODELS / a.model / "tokenizer.json")
     chat = Chat(net, tok, a.system)
 
     def show(t):

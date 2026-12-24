@@ -72,7 +72,8 @@ MAX_N = 1024               # elements per vector: the NPU's input and the VPU's 
 def blocks(n: int) -> list[slice]:
     """A vector of n elements in equal parts the units can hold."""
     parts = -(-n // MAX_N)
-    assert n % parts == 0 and (parts == 1 or n // parts % 64 == 0)
+    while parts > 1 and (n % parts or n // parts % 64):      # whole beats per row
+        parts += 1
     return [slice(i, i + n // parts) for i in range(0, n, n // parts)]
 
 
