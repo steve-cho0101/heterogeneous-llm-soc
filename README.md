@@ -11,7 +11,7 @@ model.
 
 **323K cycles per generated token, 301x the core alone**, with the NPU streaming
 weights for 87% of that time; about 405 tokens per second at the core's
-131 MHz in 45 nm (OpenROAD), for an estimated 69x less on-chip energy.
+131 MHz in 45 nm (OpenROAD), for an estimated 134x less on-chip energy.
 
 ```
 prompt "Once upon a time" -> "Once upon a time, there was a"
@@ -89,20 +89,22 @@ the larger part.
 ## Clock and area (OpenROAD, Nangate45)
 
 Open 45 nm library, typical corner, `scripts/orfs/run.sh`. Buffers are
-built from flip-flops (no SRAM macros), so the NPU and VPU areas are high.
+built from flip-flops (no SRAM macros), so the NPU's area is high. The VPU's are left out
+as SRAMs, and paths through them are not timed.
 
 | Block | Area | Clock | |
 |---|---:|---:|---|
 | Core | 0.456 mm² | **131 MHz** | placed and routed (GDS); 136 MHz before layout |
-| NPU | 1.213 mm² | 261 MHz | synthesis; about 0.95 mm² with SRAM macros (estimate). One bank, before matmul mode: 0.625 mm², 290 MHz |
-| VPU | 0.832 mm² | 137 MHz | synthesis with 64-element buffers (`MAX_N 64`); full size with SRAM macros about 0.9 mm² (estimate); 66 MHz before pipelining |
+| NPU | 1.014 mm² | 275 MHz | synthesis, clock gated; about 0.75 mm² with SRAM macros (estimate). Without gates: 1.213 mm², 261 MHz |
+| VPU | 0.653 mm² + SRAMs | 132 MHz | synthesis at full size, clock gated; about 0.8 mm² with its SRAMs (estimate). Without gates: 0.693 mm², 126 MHz |
 
 - One clock, set by the core: **about 405 tokens per second** (131 MHz /
   322.8K cycles).
 - The VPU was first at 66 MHz: its multipliers are shared, so timing sees
   every op's worst chain at once (two or three products per cycle for
-  NORM and SiLU). Registering every product brought it level with the
-  core for +0.6% cycles ([design log](docs/design-log.md), step 12).
+  NORM and SiLU). Registering every product brought it to 137 MHz with short
+  buffers for +0.6% cycles ([design log](docs/design-log.md), step 12). At full
+  size it needs the clock gates to keep up with the core: 126 -> 132 MHz.
 - Estimates: flip-flops at about 4.5 µm² per bit, 45 nm SRAM at about
   0.5-1 µm² per bit. The buffers don't change the clock: the lanes set it.
 
@@ -114,14 +116,17 @@ are counted, and OpenROAD turns them into power ([docs/power.md](docs/power.md),
 
 | | CPU only | CPU + NPU + VPU | |
 |---|---:|---:|---|
-| On chip | 51.3 mJ | **0.75 mJ** | 69x less |
-| ... with DRAM (10 to 20 pJ/bit) | 52.7 to 54.0 mJ | 2.2 to 3.6 mJ | 24x to 15x less |
-| Average power on chip | 69 mW | 303 mW | |
+| On chip | 51.3 mJ | **0.38 mJ** | 134x less |
+| ... with DRAM (10 to 20 pJ/bit) | 52.7 to 54.0 mJ | 1.8 to 3.3 mJ | 29x to 17x less |
+| Average power on chip | 69 mW | 155 mW | |
 
 - The units draw more power but finish 301x sooner. DRAM, about the same in
   both, is now the larger part.
-- Nothing is clock gated: an idle NPU uses 77% of its busy power. Gates could
-  take the token to about 0.53 mJ on chip (estimate, not built).
+- **Clock gating halved it** (0.75 -> 0.38 mJ on chip, same cycles). The first
+  measurement showed an idle NPU using 77% of its busy power; synthesis now turns
+  the registers' enables into 486 clock gates, with no RTL change. The gated
+  netlists match the RTL on the model run and the units' whole test suites.
+- The core is not gated: it is now 39% of the on-chip energy, mostly waiting.
 - Not counted: glitches, the bus, the caches' logic, SRAM leakage.
 
 ## Interfacing with an out-of-order core
@@ -168,7 +173,7 @@ tokens go wrong without the one in `soc_wait`.
   memory latency of 30 cycles and one 64-B beat per cycle.
 - **Physical design**: only the core is laid out, with default settings
   (it misses its 7.5 ns target by 0.15 ns); one corner; no SRAM macros.
-- **Clock gating**: no block stops its clock when idle (see Energy).
+- **Clock gating the core**: only the NPU and VPU are gated (see Energy).
 - **Row padding**: weight rows are padded to 64 bytes (288 -> 320), 9% of
   the weight traffic. The array idles for the padding too, so removing it
   needs a new schedule (a column starts its next row mid-beat), not only

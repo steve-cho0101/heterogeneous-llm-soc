@@ -86,7 +86,7 @@ def load(block: str, path: pathlib.Path, lib: pathlib.Path):
         return r
 
     pin_in, pin_out = (bits(p) for p in PORTS[block])
-    gates, ffs, srams, insts = [], [], [], []
+    gates, ffs, srams, insts, icgs = [], [], [], [], []
     alias = []
     for a, b in re.findall(r"^\s*assign (.*?) = (.*?);", text, re.M):
         alias.append((net(a), net(b)))
@@ -108,7 +108,9 @@ def load(block: str, path: pathlib.Path, lib: pathlib.Path):
         insts.append((cell, inst, pins))
         if cell.startswith("DFF"):
             assert cell.startswith("DFF_"), cell
-            ffs.append((pins["D"], pins.get("Q", -1), pins.get("QN", -1)))
+            ffs.append((pins["D"], pins.get("Q", -1), pins.get("QN", -1), pins["CK"]))
+        elif cell.startswith("CLKGATE_"):
+            icgs.append((pins["E"], pins["GCK"], pins["CK"]))
         elif cell in funcs:
             for o, (ps, tt) in funcs[cell].items():
                 if o in pins:
@@ -119,7 +121,21 @@ def load(block: str, path: pathlib.Path, lib: pathlib.Path):
         gates.append(([b], a, 2))
     n = len(ids)
     spare = n                                    # a Q pin left open
-    ffs = [(d, spare if q < 0 else q, qn) for d, q, qn in ffs]
+    # Clock nets: the clock, the gates' outputs, and their buffers' (a laid-out clock tree)
+    gate = {g[1]: i for i, g in enumerate(icgs)}
+    gate[ids["clk"]] = -1
+    buf = {}
+    for ins, o, tt in gates:
+        if len(ins) == 1 and tt == 2:
+            buf.setdefault(ins[0], []).append(o)
+    todo = list(gate)
+    for x in todo:
+        for o in buf.get(x, []):
+            gate[o] = gate[x]
+            todo.append(o)
+    assert all(gate[g[2]] == -1 for g in icgs), "a gated clock behind another gate"
+    assert not icgs or not any(gate[x] >= 0 and x in buf for x in gate), "buffers on a gated clock: not counted"
+    ffs = [(d, spare if q < 0 else q, qn, gate[ck]) for d, q, qn, ck in ffs]
     n += 1
 
     # Topological order
@@ -142,9 +158,9 @@ def load(block: str, path: pathlib.Path, lib: pathlib.Path):
                 order.append(h)
     assert len(order) == len(gates), "combinational loop"
     gates = [gates[g] for g in order]
-    driven = {o for _, o, _ in gates} | {q for _, q, _ in ffs} | {x for _, _, x in ffs} | set(pin_in)
+    driven = {o for _, o, _ in gates} | {f[1] for f in ffs} | {f[2] for f in ffs} | {g[1] for g in icgs} | set(pin_in)
     driven |= {b for r in srams for b in r[590:]}
-    return dict(n=n, pin_in=pin_in, pin_out=pin_out, gates=gates, ffs=ffs, srams=srams, insts=insts, ids=ids,
+    return dict(n=n, pin_in=pin_in, pin_out=pin_out, gates=gates, ffs=ffs, icgs=icgs, clocks={x for x, g in gate.items() if g < 0}, srams=srams, insts=insts, ids=ids,
                 undriven=[k for k, v in ids.items() if v not in driven and v > 1])
 
 
@@ -174,7 +190,8 @@ def write_bin(nl: dict, path: pathlib.Path) -> None:
     tt = np.array([t for *_, t in nl["gates"]], np.uint64)
     parts = [[nl["n"]], nl["pin_in"], nl["pin_out"], gi.reshape(-1), [o for _, o, _ in nl["gates"]],
              (tt & 0xFFFFFFFF).astype("<u4").view("<i4"), (tt >> np.uint64(32)).astype("<u4").view("<i4"),
-             *([f[k] for f in nl["ffs"]] for k in range(3)), [x for r in nl["srams"] for x in r]]
+             *([f[k] for f in nl["ffs"]] for k in range(4)),
+             *([g[k] for g in nl["icgs"]] for k in range(2)), [x for r in nl["srams"] for x in r]]
     with open(path, "wb") as f:
         for p in parts:
             a = np.asarray(p, "<i4")
@@ -194,16 +211,18 @@ def read_counts(path: pathlib.Path):
 
 
 def write_saif(nl: dict, cycles: int, tc, high, period_ps: int, path: pathlib.Path) -> None:
-    """Every pin of every cell, except clocks."""
+    """Every pin of every cell, except the ungated clock (create_clock gives it)."""
+    high = high.copy()
+    for _, ck, _ in nl["icgs"]:
+        high[ck] = tc[ck] / 4 / cycles          # 2 toggles per pulse, high half of a cycle
     dur = cycles * period_ps
-    clk = nl["ids"].get("clk", -1)
     hi = np.minimum((np.clip(high, 0, 1) * dur).astype(np.int64), dur)
     rec = [f"(T0 {dur - h}) (T1 {h}) (TX 0) (TC {t})" for h, t in zip(hi.tolist(), tc.tolist())]
     with open(path, "w") as f:
         f.write(f'(SAIFILE\n(SAIFVERSION "2.0")\n(DIRECTION "backward")\n(DIVIDER / )\n(TIMESCALE 1 ps)\n'
                 f"(DURATION {dur})\n(INSTANCE dut\n")
         for cell, inst, pins in nl["insts"]:
-            p = " ".join(f"({k} {rec[n]})" for k, n in pins.items() if n != clk and k not in ("CK",))
+            p = " ".join(f"({k} {rec[n]})" for k, n in pins.items() if n not in nl["clocks"])
             if p:
                 name = inst.lstrip("\\")
                 f.write(f"(INSTANCE {name} (NET {p}))\n")

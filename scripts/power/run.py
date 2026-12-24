@@ -2,7 +2,8 @@
 """Energy per token, written to docs/power.md.
 
     python3 scripts/power/run.py             (make power; about 8 minutes)
-    python3 scripts/power/run.py --report    rewrite docs/power.md from the last run
+    python3 scripts/power/run.py --ungated   the NPU and VPU without clock gates (the "before" column)
+    python3 scripts/power/run.py --report    rewrite docs/power.md from the last runs
 
 1. RTL simulation of stories15M ("Once upon a time": 4 prompt tokens as one
    batch, then one generated token), recording the ports of the core, NPU and
@@ -11,9 +12,9 @@
    outputs must equal the RTL's every cycle; toggles of every net.
 3. OpenROAD's report_power on those toggles, at the core's clock.
 
-Needs the netlists of scripts/orfs/run.sh (core_top placed and routed in
-build/orfs/core_pnr or core_top, npu, and the VPU with SRAM buffers in build/orfs/vpu_sram:
-this script builds the last one if missing, 25 minutes).
+Needs the core's netlists from scripts/orfs/run.sh (core_top placed and routed
+in build/orfs/core_pnr or core_top). The NPU's and VPU's (buffers as SRAMs) are
+built here if missing: about 10 and 25 minutes.
 """
 
 import json
@@ -39,13 +40,15 @@ def orfs(block, d, f):
     return f"build/orfs/{d}/results/nangate45/{block}/base/{f}"
 
 
+GATED = "--ungated" not in sys.argv
+JSON = {True: OUT / "energy.json", False: OUT / "energy_ungated.json"}
 # run.sh leaves layout and synthesis in one folder; core_pnr is a copy kept apart
 PNR = "core_pnr" if (ROOT / "build/orfs/core_pnr").exists() else "core_top"
 NETS = {  # name: (block, netlist, SPEF)
     "core": ("core_top", orfs("core_top", PNR, "6_final.v"), orfs("core_top", PNR, "6_final.spef")),
     "core_syn": ("core_top", orfs("core_top", "core_top", "1_synth_lec.v"), None),
-    "npu": ("npu", orfs("npu", "npu", "1_synth_lec.v"), None),
-    "vpu": ("vpu", orfs("vpu", "vpu_sram", "1_2_yosys.v"), None),
+    "npu": ("npu", orfs("npu", "npu_cg" if GATED else "npu", "1_2_yosys.v"), None),
+    "vpu": ("vpu", orfs("vpu", "vpu_cg" if GATED else "vpu_sram", "1_2_yosys.v"), None),
 }
 
 
@@ -62,9 +65,10 @@ def docker(cmd, env=()):
                "bash", "-c", "cd /OpenROAD-flow-scripts && source env.sh >/dev/null && " + cmd])
 
 
-def vpu_netlist():
-    """The VPU at full size, its buffers as black-box SRAMs of 64 rows x 64 bytes."""
-    if (ROOT / NETS["vpu"][1]).exists():
+def unit_netlists():
+    """NPU, and the VPU at full size with its buffers as black-box SRAMs of 64 rows x 64 bytes."""
+    todo = [n for n in ("npu", "vpu") if not (ROOT / NETS[n][1]).exists()]
+    if not todo:
         return
     sh([sys.executable, "-c", "import sys, pathlib; sys.path.insert(0, 'scripts'); import synth; "
         "synth.cs.rtl_files = synth.rtl_files; synth.cs.convert(pathlib.Path('build/synth/soc_orfs.v'))"])
@@ -73,10 +77,15 @@ def vpu_netlist():
     j = s.index("endmodule", i) + len("endmodule")
     s = s[:i] + (pathlib.Path(__file__).parent / "sram_blackbox.v").read_text() + s[j:]
     (ROOT / "build/synth/soc_orfs_sram.v").write_text(s)
-    # Yosys only: ORFS has no layout view of the SRAM for its next step
-    docker("cd flow && (make DESIGN_CONFIG=/work/scripts/orfs/config.mk DESIGN_NAME=vpu CLOCK_PERIOD=4.0 "
-           "VERILOG_FILES=/work/build/synth/soc_orfs_sram.v WORK_HOME=/work/build/orfs/vpu_sram synth; "
-           f"test -s /work/{NETS['vpu'][1]})")
+
+    def build(n):
+        # Yosys only: ORFS has no layout view of the SRAM for the VPU's next step
+        home = NETS[n][1].split("/results/")[0]
+        docker(f"cd flow && (make DESIGN_CONFIG=/work/scripts/orfs/config.mk DESIGN_NAME={n} CLOCK_PERIOD=4.0 "
+               f"INFER_CLKGATES={int(GATED)} INFER_CLKGATES_MIN_NET_SIZE=8 VERILOG_FILES=/work/build/synth/soc_orfs_sram.v WORK_HOME=/work/{home} synth; "
+               f"test -s /work/{NETS[n][1]})")
+    with ThreadPoolExecutor(2) as ex:
+        list(ex.map(build, todo))
 
 
 def simulate():
@@ -91,6 +100,7 @@ def simulate():
     args = ["LLM_MODEL=stories15M", "LLM_STEPS=5"]
     for a in (["LLM_VPU=1"], []):
         sh(["make", "-s", "llm-prep", *args, *a])
+    sh(["make", "-s", "build/sw/npu.hex", "build/sw/vpu.hex", "build/llm/soc_test.img"])
     img = re.search(r"IMAGE=(\S+)", sh(["make", "-n", "llm-sim", *args])).group(1)
 
     def one(name, elf, cycles):
@@ -99,7 +109,13 @@ def simulate():
         mem = [(int(m), int(c), {k: int(v) for k, v in (x.split("=") for x in r.split())})
                for m, c, r in re.findall(r"^MEM (-?\d+) (\d+) (.*)$", log, re.M)]
         return mem
-    with ThreadPoolExecutor(2) as ex:
+    def unit_test(u):                          # the unit's own test, all of it
+        log = sh(f"PROBE_SKIP=1 PROBE_OUT=build/power/test_{u} PROBE_CYCLES={1 << 40} build/power/sim/Vpower "
+                 f"+HEX=build/sw/{u}.hex +IMAGE=build/llm/soc_test.img +MAX_CYCLES=40000000")
+        assert "\nPASS" in log, log[-500:]
+    with ThreadPoolExecutor(4) as ex:
+        t = [ex.submit(unit_test, u) for u in ("npu", "vpu")]
+        [x.result() for x in t]
         a = ex.submit(one, "acc", "llm_vpu", 700_000)
         b = ex.submit(one, "cpu", "llm", CPU_WINDOW[1] + 1)
         return a.result(), b.result()
@@ -144,13 +160,18 @@ def power(name, nl, tags):
     assert len(tot) == len(keys), text[-2000:]
     for (t, b, cyc), a, c in zip(keys, tot, clk):
         i, s, l, _ = (1e3 * float(x) for x in a)
-        r[t, b] = dict(cycles=cyc, internal=i, switching=s, leakage=l, total=i + s + l, clock=1e3 * float(c[3]))
+        # Clock tree ends that run: flip-flops, a gated one by its share of enabled cycles, and the gates
+        tc = N.read_counts(OUT / f"{name}_{t}.cnt")[b][1]
+        on = [tc[ck] / 2 / cyc for _, ck, _ in nl["icgs"]]
+        sinks = len(nl["icgs"]) + sum(1.0 if f[3] < 0 else on[f[3]] for f in nl["ffs"])
+        r[t, b] = dict(cycles=cyc, internal=i, switching=s, leakage=l, total=i + s + l, clock=1e3 * float(c[3]),
+                       clock_sw=1e3 * float(c[1]), sinks=float(sinks))
     return r
 
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    vpu_netlist()
+    unit_netlists()
     if not LIB.exists():
         docker(f"cp flow/platforms/nangate45/lib/NangateOpenCellLibrary_typical.lib /work/{LIB.relative_to(ROOT)}")
     acc, cpu = simulate()
@@ -166,8 +187,10 @@ def main():
             ("vpu", "acc.p2", pre, "pre"), ("vpu", "acc.p2", dec, "dec"),
             ("core", "acc.p0", pre, "pre"), ("core", "acc.p0", dec, "dec"),
             ("core", "cpu.p0", CPU_WINDOW, "cpu"), ("core_syn", "cpu.p0", CPU_WINDOW, "cpu")]
+    # The units' own tests (every op, odd shapes, bad commands) must match too
+    tests = [("npu", "test_npu.p1", (0, 1 << 40), "test"), ("vpu", "test_vpu.p2", (0, 1 << 40), "test")]
     with ThreadPoolExecutor(6) as ex:
-        sram = dict(ex.map(replay, jobs))
+        sram = dict(ex.map(replay, tests + jobs))
     with ThreadPoolExecutor(4) as ex:
         P = dict(zip(NETS, ex.map(lambda n: power(n, nls[n], [j[3] for j in jobs if j[0] == n]), NETS)))
     report(P, nls, sram, acc, cpu, marks, start, gen, end)
@@ -181,10 +204,9 @@ def report(P, nls, sram, acc, cpu, marks, start, gen, end):
     wire = (c["switching"] - clock_switching()) / s["switching"]
     for n in ("npu", "vpu"):
         for v in P[n].values():
-            v["clock"] = tree * len(nls[n]["ffs"])
-            v["total"] = v["internal"] + v["switching"] * wire + v["leakage"] + v["clock"]
-            # clocks of every flip-flop stopped: what idle would cost with a clock gate
-            v["gated"] = v["leakage"]
+            # The gated clocks' own wires (clock_sw) are part of the tree
+            v["clock"] = tree * v["sinks"]
+            v["total"] = v["internal"] + (v["switching"] - v["clock_sw"]) * wire + v["leakage"] + v["clock"]
     # CPU only: cycles per token from docs/results.md (make results)
     t = (ROOT / "docs/results.md").read_text()
     cpu_cycles = 1e3 * float(re.search(r"stories15M \| CPU only \| ([\d,.]+)K", t).group(1).replace(",", ""))
@@ -198,7 +220,6 @@ def report(P, nls, sram, acc, cpu, marks, start, gen, end):
                 v = P[u][tag, b]
                 e[f"{u} {w}"] = pj(v["total"], v["cycles"]) / n
                 e[f"{u} {w} cycles"] = v["cycles"] / n
-            e[f"{u} idle gated"] = pj(P[u][tag, 0]["gated"], P[u][tag, 0]["cycles"]) / n
         e["vpu sram"] = sum(sram[f"vpu_{tag}"]) * PJ_SRAM * 1e-12 / n
         a, b = (marks[0], marks[4]) if tag == "pre" else (marks[4], marks[min(marks)])
         e["bytes"] = sum(b[1][k] - a[1][k] for k in ("rd_b", "wr_b")) / n
@@ -219,23 +240,24 @@ def clock_switching():
 
 
 def write(P, nls, rows, tree, wire):
-    tc = N.read_counts(OUT / "npu_dec.cnt")[1][1]
-    still = sum(all(tc[x] == 0 for x in (q, qn) if x >= 0) for _, q, qn in nls["npu"]["ffs"])
-    d = dict(rows=rows, tree=tree, wire=wire, still=still, flops={n: len(v["ffs"]) for n, v in nls.items()},
-             power={f"{n} {t} {b}": v for n, p in P.items() for (t, b), v in p.items()})
-    (OUT / "energy.json").write_text(json.dumps(d, indent=1))
-    document(d)
+    d = dict(rows=rows, tree=tree, wire=wire, flops={n: len(v["ffs"]) for n, v in nls.items()},
+             gates={n: len(v["icgs"]) for n, v in nls.items()}, power={f"{n} {t} {b}": v for n, p in P.items() for (t, b), v in p.items()})
+    JSON[GATED].write_text(json.dumps(d, indent=1))
+    if JSON[True].exists() and JSON[False].exists():
+        document(*(json.loads(JSON[g].read_text()) for g in (True, False)))
 
 
-def document(d):
-    """docs/power.md, from build/power/energy.json"""
-    rows, pw, uj = d["rows"], d["power"], 1e6
+def document(d, before):
+    """docs/power.md, from the last runs with and without clock gates"""
+    uj = 1e6
     units = ("npu busy", "npu idle", "vpu busy", "vpu idle", "vpu sram")
-    for e in rows.values():
-        e["chip"] = e["core"] + sum(e.get(k, 0) for k in units) + e["cache"] * PJ_CACHE * 1e-12
-        e["dram"] = [e["bytes"] * 8 * p * 1e-12 for p in PJ_DRAM]
-        e["time"] = e["cycles"] * PERIOD * 1e-9
-    cpu, dec, pre = rows["cpu"], rows["dec"], rows["pre"]
+    for x in (d, before):
+        for e in x["rows"].values():
+            e["chip"] = e["core"] + sum(e.get(k, 0) for k in units) + e["cache"] * PJ_CACHE * 1e-12
+            e["dram"] = [e["bytes"] * 8 * p * 1e-12 for p in PJ_DRAM]
+            e["time"] = e["cycles"] * PERIOD * 1e-9
+    rows, pw, pb = d["rows"], d["power"], before["power"]
+    cpu, dec, pre, old = rows["cpu"], rows["dec"], rows["pre"], before["rows"]["dec"]
 
     def f(v):
         return "–" if v is None else f"{v * uj:,.0f}"
@@ -243,22 +265,22 @@ def document(d):
     def line(name, get, bold=False, unit="µJ"):
         b = "**" if bold else ""
         cell = lambda v: v if v == "–" else f"{b}{v} {unit}{b}"
-        return f"| {b}{name}{b} | " + " | ".join(cell(get(e)) for e in (cpu, dec, pre)) + " |"
-    ratio = [(cpu["chip"] + c) / (dec["chip"] + a) for c, a in zip(cpu["dram"], dec["dram"])]
-    # Savings of clock gates, generated token: the clock of a flip-flop is its
-    # own clock pin (internal power, unit idle) and its share of the tree
-    idle = sum(dec[f"{u} idle"] - dec[f"{u} idle gated"] for u in ("npu", "vpu"))
-    per_ff = pw["npu dec 0"]["internal"] / d["flops"]["npu"] + d["tree"]
-    bank = d["still"] * per_ff * 1e-3 * dec["npu busy cycles"] * PERIOD * 1e-9
-    npu = pw["npu dec 1"]
-    clock = (pw["npu dec 0"]["internal"] + npu["clock"]) / npu["total"]
-    mw = lambda k: f"{pw[k]['total']:.0f} mW"
+        return f"| {b}{name}{b} | " + " | ".join(cell(get(e)) for e in (cpu, old, dec, pre)) + " |"
+    with_dram = lambda e: [e["chip"] + x for x in e["dram"]]
+    ratio = [a / b for a, b in zip(with_dram(cpu), with_dram(dec))]
+    less = [100 * (1 - b / a) for a, b in zip(with_dram(old), with_dram(dec))]
+    mw = lambda p, k: f"{p[k]['total']:.0f} mW"
+
+    def state(name, unit, tag):
+        return (f"| {name} | {mw(pb, f'{unit} {tag} 1')} | {mw(pw, f'{unit} {tag} 1')} "
+                f"| {mw(pb, f'{unit} {tag} 0')} | {mw(pw, f'{unit} {tag} 0')} |")
+    share = lambda k: 100 * pw[k]["sinks"] / d["flops"][k.split()[0]]
     text = f"""# Energy per token
 
 Generated by `make power` (scripts/power/run.py). stories15M at {1e3 / PERIOD:.0f} MHz, Nangate45, typical corner. **Estimates.**
 
-| Per token | CPU only | NPU + VPU, generated token | NPU + VPU, prompt token (4 at a time) |
-|---|---:|---:|---:|
+| Per token | CPU only | NPU + VPU, generated, no clock gates | NPU + VPU, generated | NPU + VPU, prompt (4 at a time) |
+|---|---:|---:|---:|---:|
 {line("Core", lambda e: f(e["core"]))}
 {line("NPU busy", lambda e: f(e.get("npu busy")))}
 {line("NPU idle", lambda e: f(e.get("npu idle")))}
@@ -272,32 +294,35 @@ Generated by `make power` (scripts/power/run.py). stories15M at {1e3 / PERIOD:.0
 
 - 1,000 µJ = 1 mJ. Energy = power x time. DRAM at 10 to 20 pJ per bit.
 - **On chip: {cpu['chip'] / dec['chip']:.0f}x less energy** per generated token than the CPU alone, at {dec['chip'] / dec['time'] / (cpu['chip'] / cpu['time']):.1f}x the power.
+- Neither core is clock gated. Gating it would lower both columns, not only the CPU's.
 - With DRAM: {min(ratio):.0f}x to {max(ratio):.0f}x less. Both read about the same bytes, so DRAM is now the larger part.
+- **Clock gates: {100 * (1 - dec['chip'] / old['chip']):.0f}% less on chip** per generated token, {min(less):.0f} to {max(less):.0f}% less with DRAM. Same cycles.
 
 ## Power by state
 
-| Block | Busy | Idle |
-|---|---:|---:|
-| Core (placed and routed) | {mw('core cpu 1')}, running the model | {mw('core dec 1')}, waiting on the units |
-| NPU, one token (generation) | {mw('npu dec 1')} | {mw('npu dec 0')} |
-| NPU, four tokens (prompt) | {mw('npu pre 1')} | {mw('npu pre 0')} |
-| VPU (generation) | {mw('vpu dec 1')} | {mw('vpu dec 0')} |
+| Unit | Busy, no gates | Busy | Idle, no gates | Idle |
+|---|---:|---:|---:|---:|
+{state("NPU, one token (generation)", "npu", "dec")}
+{state("NPU, four tokens (prompt)", "npu", "pre")}
+{state("VPU (generation)", "vpu", "dec")}
 
-- No block gates its clock: an idle NPU uses {100 * pw['npu dec 0']['total'] / npu['total']:.0f}% of its busy power.
-- Clocking the flip-flops is {100 * clock:.0f}% of the NPU's power while generating. {100 * d['still'] / d['flops']['npu']:.0f}% of them never
-  change in that time (mostly the three unused banks).
-- Clock gates, best case for a generated token: idle units {f(idle)} µJ, the NPU's unchanging
-  flip-flops {f(bank)} µJ: **{f(dec['chip'])} -> {f(dec['chip'] - idle - bank)} µJ** on chip. Estimate, not built.
+- Core (placed and routed, not gated): {mw(pw, 'core cpu 1')} running the model, {mw(pw, 'core dec 1')} waiting on the units.
+- Gates: {d['gates']['npu']} in the NPU, {d['gates']['vpu']} in the VPU, put in by synthesis from the registers' enables (Yosys `clockgate`,
+  groups of 8 or more). No RTL change.
+- Clock pins that still run in generation, gates included: {share('npu dec 1'):.0f}% of the NPU's {d['flops']['npu']:,} flip-flops while busy,
+  {share('npu dec 0'):.0f}% while idle; VPU {share('vpu dec 1'):.0f}% and {share('vpu dec 0'):.0f}%.
 
 ## Method
 
 - **Activity**: the RTL simulation records each block's ports; the block's gate-level netlist replays them, and
   every net's toggles are counted. Its outputs must equal the RTL's in every cycle after reset, or the script stops.
+  The units' own tests (`sw/soc_tests`) are replayed and checked the same way.
 - **Run**: "Once upon a time": 4 prompt tokens in one batch, then one generated token, complete. CPU only:
   {CPU_WINDOW[1] - CPU_WINDOW[0]:,} cycles inside a matvec, times the cycles per token of [results.md](results.md).
 - **Power**: OpenROAD `report_power` on those toggles.
 - **Layout**: the core is placed and routed. NPU and VPU are synthesized only, so they get what layout added to
-  the core: {d['tree'] * 1e3:.2f} µW of clock tree per flip-flop, {d['wire']:.2f}x the switching power.
+  the core: {d['tree'] * 1e3:.2f} µW of clock tree per flip-flop (a gated one: times its
+  share of enabled cycles), {d['wire']:.2f}x the switching power.
 - **Memories**: 10 pJ per cache access, {PJ_SRAM} pJ per 64-byte row of the VPU's SRAMs, DRAM 10 pJ/bit (efficient I/O) to
   20 pJ/bit, from Horowitz, "Computing's Energy Problem", ISSCC 2014.
 - **Not counted**: glitches (the replay has no gate delays; multipliers have the most), the bus, bridges and MMIO,
@@ -310,6 +335,6 @@ Generated by `make power` (scripts/power/run.py). stories15M at {1e3 / PERIOD:.0
 
 if __name__ == "__main__":
     if "--report" in sys.argv:
-        document(json.loads((OUT / "energy.json").read_text()))
+        document(*(json.loads(JSON[g].read_text()) for g in (True, False)))
     else:
         main()

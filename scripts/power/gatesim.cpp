@@ -4,6 +4,9 @@
 //
 //   gatesim <netlist.bin> <record> <from> <to> <counts.out>
 //
+// Clock gates (CLKGATE cells): a gated flip-flop takes its input only if the
+// gate's enable was high in the cycle before the edge.
+//
 // Zero delay: a net changes at most once per cycle, so glitches are not
 // counted. Event driven: only gates whose inputs changed are evaluated.
 // netlist.bin is written by run.py (gates in topological order).
@@ -30,6 +33,8 @@ int main(int argc, char **argv) {
     auto in = rd(), out = rd();                 // port bits' nets, bit 0 first
     auto gi = rd(), go = rd(), tl = rd(), th = rd();   // gates: 6 inputs, output, truth table
     auto d = rd(), q = rd(), qn = rd();         // flip-flops (qn: -1 if unused)
+    auto fg = rd();                             // ... their clock gate (-1: none)
+    auto ge = rd(), gck = rd();                 // clock gates: enable, gated clock
     auto sram = rd();                           // per SRAM: we re wa[6] ra[6] be[64] wd[512] rd[512]
     fclose(nf);
     const int S = 1102;
@@ -56,7 +61,7 @@ int main(int argc, char **argv) {
     vector<vector<uint8_t>> mem(ns, vector<uint8_t>(64 * 512, 0));
     vector<long> srd(2, 0), swr(2, 0);
     int ib = (in.size() + 7) / 8, ob = (out.size() + 7) / 8;
-    vector<uint8_t> rec(1 + ib + ob), nq(nd);
+    vector<uint8_t> rec(1 + ib + ob), nq(nd), en(ge.size());
     struct Rd { int k; uint8_t row[512]; };
     vector<Rd> rds;
     FILE *f = fopen(argv[2], "rb");
@@ -85,6 +90,10 @@ int main(int argc, char **argv) {
             if (cyc % 16 == 0) for (int n = 0; n < nets; n++) t1[bk][n] += v[n];   // sampled
         }
         // The clock edge
+        for (size_t g = 0; g < ge.size(); g++) {
+            en[g] = v[ge[g]];
+            if (on && en[g]) tc[bk][gck[g]] += 2;       // the gated clock's pulse
+        }
         for (int i = 0; i < nd; i++) nq[i] = v[d[i]];
         rds.clear();
         for (int k = 0; k < ns; k++) {
@@ -101,7 +110,11 @@ int main(int argc, char **argv) {
                 if (on) swr[bk]++;
             }
         }
-        for (int i = 0; i < nd; i++) { set(q[i], nq[i]); if (qn[i] >= 0) set(qn[i], !nq[i]); }
+        for (int i = 0; i < nd; i++) {
+            if (fg[i] >= 0 && !en[fg[i]]) continue;
+            set(q[i], nq[i]); 
+            if (qn[i] >= 0) set(qn[i], !nq[i]);
+        }
         for (auto &r : rds) for (int b = 0; b < 512; b++) set(sram[S * r.k + 590 + b], r.row[b]);
         cyc++;
     }

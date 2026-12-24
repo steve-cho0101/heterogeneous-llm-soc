@@ -374,7 +374,7 @@ As built:
 For the FPGA (step 8, not done):
 
 - **SoC clock**: in 45 nm (step 12) the core and VPU both reach about
-  137 MHz before layout, the NPU 261 MHz; the FPGA clock is unknown until
+  132 MHz before layout (full size), the NPU 275 MHz; the FPGA clock is unknown until
   Vivado reports it.
 - **DDR bandwidth**: one beat per cycle needs about latency-many reads in
   flight. The memory model takes 64 (`MEM_QUEUE`); with 16 the NPU got half

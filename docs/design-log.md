@@ -728,3 +728,35 @@ Decisions as they were made: problem, options, choice, result.
   (estimate, not built).
 - With DRAM the gain is 15x to 24x: both versions read the same weights.
 - Not counted: glitches, the bus, the caches' logic, SRAM leakage.
+
+## Step 17: clock gating
+
+- **Problem**: step 16 showed clocks dominating: an idle NPU used 77% of its
+  busy power, and 42% of its flip-flops never changed in generation.
+
+| Option | Covers | |
+|---|---|---|
+| Gates in the RTL for idle units and unused banks | about 30% of on-chip energy (estimate) | a wake-up bug can lose a command |
+| **Gates from synthesis** (Yosys `clockgate`, groups of 8 or more) | every register with an enable, each buffer row on its own | no RTL change |
+
+- **Choice**: synthesis. The RTL already says when each register loads.
+- **Checking**: `gatesim` handles gated clocks. Outputs equal the RTL's in the
+  model run and in the units' whole test suites (bad commands, odd shapes, all ops).
+
+| | No gates | Gated |
+|---|---:|---:|
+| On chip, per generated token | 748 µJ | **383 µJ** (134x less than CPU only) |
+| ... with DRAM | 2.2 to 3.6 mJ | 1.8 to 3.3 mJ |
+| NPU busy / idle | 208 / 161 mW | 85 / 19 mW |
+| VPU busy / idle | 41 / 38 mW | 21 / 16 mW |
+| NPU area, clock | 1.213 mm², 261 MHz | 1.014 mm², 275 MHz |
+| VPU area without SRAMs, clock (full size) | 0.693 mm², 126 MHz | 0.653 mm², 132 MHz |
+
+- Smaller and faster too: a gate replaces a row of muxes that held the old value.
+- 310 gates in the NPU, 176 in the VPU; 291 and 246 flip-flops stay ungated.
+- **Correction**: step 12's 137 MHz was the VPU with 64-element buffers. At full
+  size it reached 126 MHz, below the core, so the clock would have been 126 MHz
+  (about 389 tokens/s). Gated it is 132 MHz, and the core sets the clock again.
+  Paths through the SRAMs are not timed.
+- Left: the core (not gated) is now 39% of the on-chip energy; idle units are
+  mostly leakage.
