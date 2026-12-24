@@ -8,7 +8,7 @@ The SoC behind AWS's shell, and the program on the F2 machine that runs it.
 | `rtl/` | `cl_soc.sv` (AWS's top level), `f2_soc.sv` (SoC, clock crossings), `f2_mem.sv` (host and SoC onto one DDR port), `f2_regs.sv`, `soc_clk.sv` |
 | `host/` | `soc_host.c` loads program and model, starts the SoC, prints its output; `f2_aws.c` talks to the FPGA through AWS's SDK |
 | `sim/` | Mocks of the shell, DDR controller and clock block for Verilator |
-| `build/` | Vivado script and constraints, `prepare.sh` lays them out for AWS's build |
+| `vivado/` | Vivado script and constraints, `prepare.sh` lays them out for AWS's build |
 
 ## In simulation (free)
 
@@ -45,7 +45,7 @@ On the FPGA Developer AMI (Ubuntu 24.04, Vivado included), in `tmux`:
 git clone https://github.com/aws/aws-fpga.git && git -C aws-fpga checkout c067141
 git clone --recurse-submodules https://github.com/steve-cho0101/heterogeneous-llm-soc.git
 cd aws-fpga && source hdk_setup.sh && cd ../heterogeneous-llm-soc
-eval $(fpga/build/prepare.sh 20.0)          # sets CL_DIR
+eval $(fpga/vivado/prepare.sh 20.0)          # sets CL_DIR
 cd $CL_DIR/build/scripts
 ./aws_build_dcp_from_cl.py -c cl_soc --no-encrypt -f SynthCL
 ```
