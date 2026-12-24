@@ -62,16 +62,16 @@ hash (a check, not the model). From `make results` ([docs/results.md](docs/resul
 | Model | CPU only | CPU + NPU | CPU + NPU + VPU | Speedup |
 |---|---:|---:|---:|---:|
 | stories15M | 97.0M | 3.95M | **315K** | 308x |
-| small (random, 2 layers) | 1.19M | 336K | 13.5K | 89x |
+| small (random, 2 layers) | 1.19M | 336K | 13.7K | 87x |
 
 Where a stories15M token goes (CPU + NPU + VPU):
 
 | | Cycles | |
 |---|---:|---|
-| NPU busy | 281.4K | 270K beats read: the port is 96% busy while it runs |
+| NPU busy | 281.5K | 270K beats read: the port is 96% busy while it runs |
 | VPU busy | 41.9K | load 13.4K, passes 9.2K, divide 8.2K, write acks 6.5K, stores 3.8K |
 | Both busy | -10.1K | attention heads, RoPE |
-| Neither | 1.3K | issuing commands, reading the token |
+| Neither | 1.4K | issuing commands, reading the token |
 | Floor | 261K | weight bytes / 64 B per cycle; 237K without row padding |
 
 - The NPU alone takes the matvecs (25x); the CPU then spends 3.7M cycles per
