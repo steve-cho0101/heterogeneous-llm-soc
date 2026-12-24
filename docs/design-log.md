@@ -668,3 +668,29 @@ Decisions as they were made: problem, options, choice, result.
 - Tests: MATMUL with 1 to 4 vectors on 10 shapes against `op_matvec`; outputs
   match with logits checked at every prompt position; small model and soc-test
   in five stress configurations. The soc-tests now run in parallel.
+
+## Step 15: 4-bit weights (rejected)
+
+- **Problem**: generation is bound by weight reads: 261K beats of 64 bytes per
+  token. 4-bit weights would cut them.
+- **Measured before any RTL**: 4-bit weights in the fixed-point model
+  (activations unchanged), fed the float model's text; 8 prompts x 150
+  positions, greedy and sampled. Agree: same argmax as float, greedy text.
+  Perplexity: sampled text, float 3.64.
+
+| Layers | Classifier and embedding | Agree | Perplexity | Weight beats per token |
+|---|---|---:|---:|---:|
+| **8-bit** | **8-bit** | **96.7%** | **3.64** | **261K** |
+| 4-bit, scale per row | 8-bit | 80.4% | 4.65 | 219K |
+| 4-bit, best | 8-bit | 88.2% | 3.86 | 220K |
+| 8-bit | 4-bit, best | 92.3% | 3.83 | 197K |
+| 4-bit, best | 4-bit, best | 86.2% | 4.01 | 156K |
+
+- Best: one scale per 32 weights, and GPTQ (later weights in a row make up for
+  each rounding error), calibrated on separate text sampled from the float
+  model.
+- **Choice**: stay at 8-bit. A different token 1 time in 7 instead of 1 in 30
+  is too much for about 1.5x (estimate from the beats; not 2x, since 288
+  4-bit weights still take 3 beats against 5). Scales per group would also need
+  new NPU hardware.
+- Not tried: retraining the model for 4-bit weights.
