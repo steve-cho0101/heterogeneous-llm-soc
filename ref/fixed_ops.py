@@ -94,10 +94,10 @@ RMS_EPS = math.floor(1e-5 * 2 ** (2 * Q) + 0.5)                 # Q32.32
 ROPE_BITS = 30                                                  # cos/sin table: Q2.30
 
 
-def rope_table(seq_len: int, head_size: int) -> tuple[np.ndarray, np.ndarray]:
-    """cos and sin of pos * 10000**(-2j/head_size), shape (seq_len, head_size/2), Q2.30."""
+def rope_table(seq_len: int, head_size: int, base: float = 10000.0) -> tuple[np.ndarray, np.ndarray]:
+    """cos and sin of pos * base**(-2j/head_size), shape (seq_len, head_size/2), Q2.30."""
     j = np.arange(head_size // 2)
-    theta = 10000.0 ** (-(2 * j) / head_size)
+    theta = base ** (-(2 * j) / head_size)
     ang = np.arange(seq_len)[:, None] * theta[None, :]
     to = lambda a: np.floor(a * 2 ** ROPE_BITS + 0.5).astype(np.int64)
     return to(np.cos(ang)), to(np.sin(ang))
@@ -114,8 +114,15 @@ def matvec(w: np.ndarray, x: np.ndarray, row_m: np.ndarray, row_e: np.ndarray, v
       acc = sum(w * x)                      int32, exact
       t   = sat32(rs(acc * row_m, row_e - 16))   acc * row, Q16.16
       y   = sat32(rs(t * vec_m, vec_e))          * vec
+
+    w may hold the same integers as float32, for speed (BLAS): with cols <= 1024
+    every partial sum is an integer below 2**24, so it is exact.
     """
-    acc = w.astype(np.int32) @ x.astype(np.int32)          # |acc| <= 127*127*cols < 2**31
+    if w.dtype == np.float32:
+        assert w.shape[1] <= 1024
+        acc = w @ x.astype(np.float32)
+    else:
+        acc = w.astype(np.int32) @ x.astype(np.int32)      # |acc| <= 127*127*cols < 2**31
     acc = acc.astype(np.int64)
     assert np.all(row_e - Q >= 1) and vec[1] >= 1
     t = sat32(rs(acc * row_m, row_e - Q))

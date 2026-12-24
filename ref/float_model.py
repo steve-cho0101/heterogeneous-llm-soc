@@ -19,15 +19,15 @@ class FloatModel:
     def __init__(self, w: Weights):
         self.w = w
         self.cfg = c = w.cfg
-        self.k_cache = np.zeros((c.n_layers, c.seq_len, c.dim), np.float32)
-        self.v_cache = np.zeros((c.n_layers, c.seq_len, c.dim), np.float32)
+        self.k_cache = np.zeros((c.n_layers, c.seq_len, c.kv_dim), np.float32)
+        self.v_cache = np.zeros((c.n_layers, c.seq_len, c.kv_dim), np.float32)
         hs = c.head_size
         i = np.arange(0, c.dim, 2)
         self.record = None                    # dict: name -> vector (same names as FixedModel)
-        self.freq = (1.0 / np.power(np.float32(10000.0), (i % hs) / np.float32(hs))).astype(np.float32)
+        self.freq = (1.0 / np.power(np.float32(c.rope_theta), (i % hs) / np.float32(hs))).astype(np.float32)
 
     def rope(self, v, pos):
-        ang = np.float32(pos) * self.freq
+        ang = np.float32(pos) * self.freq[:v.size // 2]         # per head, repeated
         c, s = np.cos(ang), np.sin(ang)
         v0, v1 = v[0::2].copy(), v[1::2].copy()
         out = np.empty_like(v)
@@ -57,9 +57,11 @@ class FloatModel:
             att = np.empty(c.dim, np.float32)
             for h in range(c.n_heads):
                 sl = slice(h * hs, (h + 1) * hs)
-                scores = (self.k_cache[l, :pos + 1, sl] @ q[sl]) / np.sqrt(np.float32(hs))
+                g = c.kv_head(h)
+                kv = slice(g * hs, (g + 1) * hs)
+                scores = (self.k_cache[l, :pos + 1, kv] @ q[sl]) / np.sqrt(np.float32(hs))
                 p = softmax(scores)
-                att[sl] = p @ self.v_cache[l, :pos + 1, sl]
+                att[sl] = p @ self.v_cache[l, :pos + 1, kv]
                 self._rec(f"l{l}.h{h}.scores", scores)
                 self._rec(f"l{l}.h{h}.probs", p)
             self._rec(f"l{l}.att", att)

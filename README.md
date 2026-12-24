@@ -237,6 +237,7 @@ make lint
 make ref-test                   # reference: op tests, golden tokens
 make ref-float-check            # float reference vs llama2.c run.c
 make ref-compare                # fixed point vs float
+make chat-model ref-chat        # chat with SmolLM2-135M in the fixed-point reference (not on the RTL yet)
 make llm-host                   # the C model natively, vs the reference
 ```
 

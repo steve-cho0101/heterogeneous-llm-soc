@@ -801,3 +801,33 @@ Decisions as they were made: problem, options, choice, result.
 - Tests: tokens and logit hashes equal the reference (both models, all logits,
   five stress configurations). Waiting for one NPU command too few, or
   one copy instead of two, gives wrong tokens.
+
+## Step 19: a chat model, in the reference
+
+- **Goal**: a real chat model on the same hardware. SmolLM2-135M-Instruct is the
+  same kind of model (Llama layers, tied embeddings), 9x the weights.
+- **Checked before any C or RTL**: does it survive int8? 12 questions and two
+  texts, about 1,100 tokens:
+
+| | Float | Fixed point |
+|---|---:|---:|
+| Perplexity, neutral text | 16.26 | 17.15 (+5.5%) |
+| Next token right, neutral text | 46.6% | 46.1% |
+| Same argmax as float, answers / text | | 92.4% / 86.7% |
+
+- Answers read about as well as float's. Largest activation 25.7K of Q16.16's 32.8K;
+  nothing saturates.
+
+| New in the model | How |
+|---|---|
+| 9 query heads share 3 K/V heads | the cache holds 3; head h reads `kv_head(h)` |
+| FFN vectors of 1536, over the units' 1024 | W2 in two column blocks, a scale each, products added |
+| RoPE rotates (j, j + 32), base 100,000 | rows of Wq and Wk reordered offline; new table |
+| Byte-level BPE, chat format | `BpeTokenizer`, `ref/chat.py` |
+
+- No op changed, so no RTL change is expected.
+- **Checked against the official libraries**: logits within 0.0002 (float), the chat
+  format, and the tokenizer on 120,000 strings. Compare with the tokenizer file itself:
+  the `transformers` wrapper (5.27) drops its digit rule.
+- `small_chat` is a random model of the same structure, for simulation tests.
+- Not done: the C program and the image format; `ref.export` refuses these models.

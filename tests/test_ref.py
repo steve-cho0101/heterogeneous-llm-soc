@@ -133,6 +133,24 @@ def test_saturation():
     assert list(F.add(big, big)) == [F.I32_MAX, F.I32_MIN]
 
 
+def test_matvec_float32_is_exact():
+    """The fast path at its largest sums: 1024 products of 127 x 127."""
+    x = np.full(1024, 127, np.int8)
+    w = rng.integers(-127, 128, (64, 1024)).astype(np.int8)
+    w[0], w[1] = 127, -127
+    pairs = [F.pair_from_float(10 ** rng.uniform(-6, 0)) for _ in range(64)]
+    m, e = np.array([p[0] for p in pairs]), np.array([p[1] for p in pairs])
+    for v in (x, rng.integers(-127, 128, 1024).astype(np.int8)):
+        vec = F.pair_from_float(3e-4)
+        assert np.array_equal(F.matvec(w, v, m, e, vec), F.matvec(w.astype(np.float32), v, m, e, vec))
+
+
+def test_blocks():
+    from ref.quantize import blocks
+    assert blocks(768) == [slice(0, 768)] and blocks(1024) == [slice(0, 1024)]
+    assert blocks(1536) == [slice(0, 768), slice(768, 1536)]
+
+
 # ---------------------------------------------------------------------------
 # Golden tokens: the fixed-point model's output, pinned. A change here means
 # the arithmetic changed, and the hardware must change with it.
@@ -172,6 +190,23 @@ STORIES_GOLDEN = ([
     263, 4802, 29892, 2654, 8287, 297, 278, 14744, 29889, 739, 471, 278, 6575, 29991, 2296,
     2714, 372, 471],
     "b857a85ff5c6e484")
+# The chat model's structure (shared K/V heads, split FFN vectors), random weights
+SMALL_CHAT_GOLDEN = ([
+    1, 483, 321, 351, 459, 297, 397, 427, 117, 31, 155, 148, 447, 467, 5, 257, 421, 69, 408,
+    63, 241, 418, 157, 176, 144, 369, 132, 507, 229, 246, 259, 299, 298, 207, 226, 390, 438,
+    438, 229, 283, 472, 396, 17, 140, 306, 306, 306, 306, 306, 306, 382, 462, 438, 438, 438,
+    438, 438, 438, 438, 438, 438, 438, 438, 438, 438],
+    "67bf2729d079bf70")
+TOKENS = [1589, 506, 216, 34, 27, 34, 446, 216, 33, 34, 35, 36, 28, 37366, 8866, 1792, 216, 33]
+TOKENS += [34, 216, 10907]
+# "What is the capital of France?" -> "The capital of France is Paris."
+CHAT_PROMPT = [
+    1, 9690, 198, 2683, 359, 253, 5356, 5646, 11173, 3365, 3511, 308, 34519, 28, 7018, 411,
+    407, 19712, 8182, 2, 198, 1, 4093, 198, 1780, 314, 260, 3575, 282, 4649, 47, 2, 198, 1,
+    520, 9531, 198]
+CHAT_GOLDEN = ([
+    504, 3575, 282, 4649, 314, 7042, 30],
+    "2920179e0aac5ff0")
 
 
 def test_golden_small():
@@ -185,3 +220,47 @@ def test_golden_stories15M():
     tok = Tokenizer(M.MODELS / "tokenizer.bin")
     got = fixed_run("stories15M", tok.encode("Once upon a time"), 48)
     assert got == STORIES_GOLDEN, got
+
+
+def test_golden_small_chat():
+    got = fixed_run("small_chat", SMALL_PROMPT, 64)
+    assert got == SMALL_CHAT_GOLDEN, got
+
+
+needs_chat = pytest.mark.skipif(not (M.MODELS / "smollm2/model.safetensors").exists(), reason="run `make chat-model`")
+
+
+@needs_chat
+def test_golden_chat():
+    toks, h = fixed_run("smollm2", CHAT_PROMPT, 60)
+    assert (toks[len(CHAT_PROMPT):], h) == CHAT_GOLDEN, (toks, h)
+
+
+@needs_chat
+def test_chat_tokenizer():
+    """Pinned from the official tokenizer (tokenizers.Tokenizer on the same file)."""
+    from ref.chat import turn
+    from ref.tokenizer import BpeTokenizer
+    tok = BpeTokenizer(M.MODELS / "smollm2/tokenizer.json")
+    assert turn(tok, "What is the capital of France?") == CHAT_PROMPT
+    text = "It's 2+2 = 1234, café\n\n  x 12  ok"
+    ids = tok.encode(text)
+    assert ids == TOKENS
+    assert b"".join(tok.decode(0, t) for t in ids).decode() == text
+    assert not set(tok.encode("<|im_end|>\x06")) & set(tok.special.values())    # typed text is never special
+
+
+@needs_chat
+def test_chat_turns():
+    """A second turn continues the cache: the same as running the whole conversation."""
+    from ref.chat import Chat, turn
+    from ref.fixed_model import FixedModel
+    from ref.quantize import quantize
+    from ref.run import generate
+    from ref.tokenizer import BpeTokenizer
+    tok = BpeTokenizer(M.MODELS / "smollm2/tokenizer.json")
+    qm = quantize(M.get("smollm2"))
+    chat = Chat(FixedModel(qm), tok)
+    a, b = chat.ask("Hi!", limit=8), chat.ask("What is 1 + 1?", limit=8)
+    whole = turn(tok, "Hi!") + a + turn(tok, "What is 1 + 1?", first=False)
+    assert generate(FixedModel(qm), whole, len(whole) + 7)[len(whole):] == b

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Download stories15M and its tokenizer (llama2.c) into models/.
+"""Download stories15M and its tokenizer (llama2.c) into models/, or the chat model.
 
     python3 scripts/download.py            # or: make models
+    python3 scripts/download.py chat       # or: make chat-model (SmolLM2-135M-Instruct, 270 MB)
 
 Files are checked against pinned SHA-256 hashes; run.c is only used to check
 the float reference (make ref-float-check).
@@ -19,6 +20,14 @@ FILES = {
     "tokenizer.bin": (f"{LLAMA2C}/tokenizer.bin", "50a52ef822ee9e83de5ce9d0be0a025a773d019437f58b5ff9dcafb063ece361"),
     "run.c": (f"{LLAMA2C}/run.c", "9c4f2d5c6ae01b71726d1cc37530d71e60bff0ec7cc012565f16a43c1ca658bd"),
 }
+SMOLLM2 = ("https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/"
+           "12fd25f77366fa6b3b4b768ec3050bf629380bac")
+CHAT_FILES = {
+    "smollm2/model.safetensors": (f"{SMOLLM2}/model.safetensors",
+                                  "5af571cbf074e6d21a03528d2330792e532ca608f24ac70a143f6b369968ab8c"),
+    "smollm2/tokenizer.json": (f"{SMOLLM2}/tokenizer.json",
+                               "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c"),
+}
 
 
 def sha256(path: pathlib.Path) -> str:
@@ -29,8 +38,9 @@ def main() -> None:
     out = pathlib.Path(__file__).resolve().parent.parent / "models"
     out.mkdir(exist_ok=True)
     bad = False
-    for name, (url, want) in FILES.items():
+    for name, (url, want) in (CHAT_FILES if sys.argv[1:] == ["chat"] else FILES).items():
         path = out / name
+        path.parent.mkdir(exist_ok=True)
         if not path.exists():
             print(f"downloading {name}")
             tmp = path.with_suffix(".part")

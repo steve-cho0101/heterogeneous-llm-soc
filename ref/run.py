@@ -6,7 +6,7 @@
     python3 -m ref.run --model small --mode fixed --steps 32 --dump build/ref/small.npz
 
 Greedy decoding as in run.c (-t 0): the prompt is forced token by token, then
-argmax; generation stops at BOS. --model small has no tokenizer: prompt tokens
+argmax; generation stops when the model picks a stop token (stories15M: BOS). --model small has no tokenizer: prompt tokens
 are given with --tokens and output is printed as token ids.
 """
 
@@ -36,7 +36,7 @@ def generate(net, prompt: list[int], steps: int, on_token=None) -> list[int]:
     for pos in range(min(steps, net.cfg.seq_len)):
         logits = net.forward(token, pos)
         nxt = prompt[pos + 1] if pos < len(prompt) - 1 else int(np.argmax(logits))
-        if nxt == BOS:
+        if pos >= len(prompt) - 1 and nxt in net.cfg.stop:
             break
         if on_token:
             on_token(token, nxt)
@@ -56,7 +56,7 @@ def main() -> None:
     a = p.parse_args()
 
     w = M.get(a.model)
-    tok = Tokenizer(M.MODELS / "tokenizer.bin", w.cfg.vocab_size) if a.model != "small" else None
+    tok = Tokenizer(M.MODELS / "tokenizer.bin", w.cfg.vocab_size) if a.model == "stories15M" else None
     if a.tokens:
         prompt = [int(t) for t in a.tokens.split(",")]
     elif tok:

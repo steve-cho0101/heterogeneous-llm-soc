@@ -17,6 +17,8 @@
 #   make models               download stories15M and its tokenizer (models/)
 #   make ref-test             tests of the Python reference (ops, golden tokens)
 #   make ref-float-check      float reference vs llama2.c's run.c: same text
+#   make chat-model           download SmolLM2-135M-Instruct (270 MB)
+#   make ref-chat             chat with it in the fixed-point reference (no RTL)
 #   make ref-compare          fixed point vs float: agreement, sample text
 #
 #   make llm-host             the model program (sw/llm) natively, vs the reference
@@ -82,7 +84,7 @@ SOC_TESTS := $(sort $(basename $(notdir $(wildcard sw/soc_tests/*.c))))
 CFLAGS := -march=rv32im_zicsr -mabi=ilp32 -O2 -nostdlib -nostartfiles -ffreestanding \
           -mno-relax -T $(CORE)/sw/common/link.ld
 
-.PHONY: all lint sw sim iss check test random urandom models ref-test ref-float-check ref-compare \
+.PHONY: all lint sw sim iss check test random urandom models chat-model ref-chat ref-test ref-float-check ref-compare \
         soc-test llm-host llm-sim llm-prep demo results synth power clean
 .SECONDARY:
 
@@ -191,6 +193,13 @@ PROMPTS := "Once upon a time" "Lily wanted a red ball" "The dragon"
 
 models:
 	$(PYTHON) scripts/download.py
+
+chat-model:
+	$(PYTHON) scripts/download.py chat
+
+# Chat with SmolLM2-135M-Instruct in the Python fixed-point model
+ref-chat:
+	@$(PYTHON) -m ref.chat
 
 ref-test:
 	$(PYTHON) -m pytest tests -q

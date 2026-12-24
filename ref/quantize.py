@@ -4,9 +4,12 @@
   Wq          scaled by 1/sqrt(head_size) first, so scores need no extra step
   RMS weights Q16.16
   RoPE        cos/sin table, Q2.30
+  W2          in column blocks of at most 1024 (the units' vector limit); each
+              block's input has its own scale, and the products are added
 """
 
 import dataclasses
+import functools
 import math
 
 import numpy as np
@@ -21,6 +24,10 @@ class QMatrix:
     m: np.ndarray          # int64 (rows,): scale pairs
     e: np.ndarray
 
+    @functools.cached_property
+    def f(self):           # w as float32: F.matvec is exact on it, and fast
+        return self.w.astype(np.float32)
+
 
 @dataclasses.dataclass
 class QLayer:
@@ -31,7 +38,7 @@ class QLayer:
     wo: QMatrix
     rms_ffn: np.ndarray
     w1: QMatrix
-    w2: QMatrix
+    w2: list[QMatrix]      # column blocks (blocks())
     w3: QMatrix
 
 
@@ -59,13 +66,23 @@ def q16(v: np.ndarray) -> np.ndarray:
     return np.floor(np.asarray(v, np.float64) * F.ONE + 0.5).astype(np.int64)
 
 
+MAX_N = 1024               # elements per vector: the NPU's input and the VPU's buffers
+
+
+def blocks(n: int) -> list[slice]:
+    """A vector of n elements in equal parts the units can hold."""
+    parts = -(-n // MAX_N)
+    assert n % parts == 0 and (parts == 1 or n // parts % 64 == 0)
+    return [slice(i, i + n // parts) for i in range(0, n, n // parts)]
+
+
 def quantize(w: Weights) -> QModel:
     c = w.cfg
     att_scale = 1.0 / math.sqrt(c.head_size)
     layers = [QLayer(rms_att=q16(w.rms_att[l]), wq=qmatrix(w.wq[l] * att_scale), wk=qmatrix(w.wk[l]),
                      wv=qmatrix(w.wv[l]), wo=qmatrix(w.wo[l]), rms_ffn=q16(w.rms_ffn[l]),
-                     w1=qmatrix(w.w1[l]), w2=qmatrix(w.w2[l]), w3=qmatrix(w.w3[l]))
+                     w1=qmatrix(w.w1[l]), w2=[qmatrix(w.w2[l][:, b]) for b in blocks(c.hidden_dim)], w3=qmatrix(w.w3[l]))
               for l in range(c.n_layers)]
-    cos, sin = F.rope_table(c.seq_len, c.head_size)
+    cos, sin = F.rope_table(c.seq_len, c.head_size, c.rope_theta)
     return QModel(cfg=c, embedding=qmatrix(w.token_embedding), layers=layers, rms_final=q16(w.rms_final),
                   rope_cos=cos, rope_sin=sin)

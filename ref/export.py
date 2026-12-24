@@ -70,6 +70,8 @@ def scratch_bytes(c: M.Config) -> int:
 
 def build(qm: QModel, prompt: list[int], steps: int, all_logits: bool = False) -> bytes:
     c = qm.cfg
+    if c.n_kv_heads != c.n_heads or len(qm.layers[0].w2) > 1:
+        raise SystemExit("the C program (sw/llm) does not support shared K/V heads or split vectors yet")
     img = Image()
     emb = put_matrix(img, qm.embedding)
     rms_final = img.put(i32(qm.rms_final))
@@ -80,7 +82,7 @@ def build(qm: QModel, prompt: list[int], steps: int, all_logits: bool = False) -
     layers = []
     for L in qm.layers:
         words = [img.put(i32(L.rms_att)), img.put(i32(L.rms_ffn))]
-        for mat in (L.wq, L.wk, L.wv, L.wo, L.w1, L.w2, L.w3):
+        for mat in (L.wq, L.wk, L.wv, L.wo, L.w1, *L.w2, L.w3):
             words += put_matrix(img, mat)
         layers.append(words)
     layers_off = img.put(i32(np.array(layers).reshape(-1)))
