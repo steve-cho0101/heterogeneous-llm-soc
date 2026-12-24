@@ -985,3 +985,39 @@ Right answers in int8:
 - `small_chat4`, a random model of the same structure (15 heads share 5, 4 blocks): six
   memory and core configurations, every logit, `make draft-test`. Three planted bugs (same
   block twice, wrong layer stride, wrong shared head) give wrong tokens.
+
+## Step 24: DRAM timing
+
+- **Problem**: every result assumed a fixed 30-cycle latency and 64 bytes every cycle. Real
+  DRAM has rows, banks, refresh and a controller.
+- **Options**: DRAMSim3 or Ramulator linked into the simulator; or a model of our own.
+- **Choice**: our own, `tb/dram.sv`, behind the same AXI port: `DRAM=ddr4`, `ddr5`, `ddr4x32`,
+  `ddr4x16`. Runtime switch, no new dependency; the fixed latency stays the default. One
+  channel, per transaction as in gem5's controller, whose timing values it uses. Controller and PHY: 40 ns
+  (assumed; also run at 140).
+- **No RTL or software change.**
+
+### Results (`make dram`, docs/dram.md; 131 MHz, every output matches)
+
+| Cycles per generated token | Fixed latency | DDR4-2400 | DDR5-4400 | DDR4, 9.6 GB/s | DDR4, 4.8 GB/s |
+|---|---:|---:|---:|---:|---:|
+| stories15M | 314.8K | 308.0K | 311.3K | 319.3K | 568.7K |
+| Chat 135M | 2.45M | 2.40M | 2.41M | 2.48M | 4.40M |
+| Chat 360M | 6.25M | 6.20M | 6.23M | 6.41M | 11.43M |
+
+- **The units are safe**: the SoC's port takes 8.4 GB/s, one DDR4 channel gives 19.2. The 64
+  reads in flight hide row changes and refreshes. 95% of accesses hit an open row.
+- **DDR5 adds nothing**: more bandwidth, which the port cannot take, at about the same latency.
+- **The speedup was too high**: 308x becomes **182x** on DDR4 (268x with a controller 100 ns slower).
+  The CPU alone waits for memory: 30 cycles are 229 ns, DDR4 took 65. 97.0M -> 56.2M cycles.
+- Prompt tokens gain too (64.7K -> 56.7K): the VPU's short transfers wait less.
+
+### Checked
+
+- `make dram-test`: 9 traffic patterns on 4 kinds, about 370K commands each, against the rules in
+  `scripts/dram_check.py`, which only sees the commands. 16 planted timing bugs are caught.
+- By hand: sequential reads 18.28 GB/s (19.2 less refresh is 18.35); new rows of one bank 48.5 ns
+  each (tRC plus refresh is 48.3).
+- On DRAM timing: `make soc-test`, the core's programs, 200 random programs, `make draft-test`,
+  every logit of the small model. Without fences 23 of 64 reads are stale (DDR4), with them 0.
+- Not modeled: command bus conflicts, power-down, a second rank or channel.

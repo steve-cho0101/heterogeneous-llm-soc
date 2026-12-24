@@ -13,6 +13,8 @@
 //     its R is sent, so a read that passes an earlier write reads stale data
 //     (the masters' ordering rules must prevent that)
 //   - single-beat transfers only (len = 0)
+//   - +DRAM: DDR4 or DDR5 timing instead of LATENCY, JITTER and WR_DELAY (dram.sv).
+//     The queues, the 64 B/cycle port and the ordering rules stay the same.
 
 module axi_mem
   import soc_pkg::*;
@@ -42,6 +44,7 @@ module axi_mem
     axi_data_t   data;
     axi_strb_t   strb;
     longint      due;
+    logic [9:0]  tag;              // dram.sv
   } txn_t;
 
   txn_t   rq [$];
@@ -54,7 +57,23 @@ module axi_mem
   axi_b_t b;
   logic   ar_rdy, aw_rdy;                // room in the queues, as of the last edge
 
+  // DRAM timing. The SoC's clock period in ps turns cycles into time.
+  bit         use_dram = 1'b0;
+  int         clk_ps = 7634;             // 131 MHz
+  logic [9:0] tag;
+  dram u_dram ();
+
   initial begin
+    int ns;
+    string kind, log_file;
+    if ($test$plusargs("DRAM=")) begin
+      use_dram = 1'b1;
+      void'($value$plusargs("DRAM=%s", kind));
+      if (!$value$plusargs("DRAM_NS=%d", ns)) ns = 40;
+      if (!$value$plusargs("DRAM_LOG=%s", log_file)) log_file = "";
+      void'($value$plusargs("CLK_PS=%d", clk_ps));
+      u_dram.init(kind, ns, log_file);
+    end
     if (LATENCY < 1) $fatal(1, "axi_mem: LATENCY must be at least 1");
   end
 
@@ -96,6 +115,10 @@ module axi_mem
     pool[{pages[addr >> 12], addr[11:6]}] = (pool[{pages[addr >> 12], addr[11:6]}] & ~m) | (data & m);
   endfunction
 
+  function automatic void report();
+    if (use_dram) u_dram.report(now * longint'(clk_ps));
+  endfunction
+
   function automatic longint due_time(axi_id_t id, ref longint last [axi_id_t], input int extra);
     longint t = now + longint'(LATENCY) + longint'(extra) + ((JITTER > 0) ? longint'($urandom_range(JITTER, 0)) : 0);
     if (last.exists(id) && last[id] > t) t = last[id];
@@ -119,6 +142,8 @@ module axi_mem
       last_r.delete();
       last_b.delete();
       now = 0;
+      tag = '0;
+      if (use_dram) u_dram.reset();
       r <= '0;
       b <= '0;
       ar_rdy <= 1'b0;
@@ -132,16 +157,25 @@ module axi_mem
         automatic txn_t t;
         if (req.ar.len != 0) $fatal(1, "axi_mem: bursts not supported yet");
         t.id = req.ar.id;  t.addr = req.ar.addr;  t.data = '0;  t.strb = '0;
-        t.due = due_time(req.ar.id, last_r, 0);
+        t.tag = tag;
+        if (use_dram) begin
+          t.due = 0;
+          u_dram.read(int'(tag), req.ar.addr, now * longint'(clk_ps));
+          tag = tag + 1'b1;
+        end else t.due = due_time(req.ar.id, last_r, 0);
         rq.push_back(t);
       end
       if (req.aw.valid && req.w.valid && aw_rdy) begin
         automatic txn_t t;
         if (req.aw.len != 0) $fatal(1, "axi_mem: bursts not supported yet");
         t.id = req.aw.id;  t.addr = req.aw.addr;  t.data = req.w.data;  t.strb = req.w.strb;
-        t.due = due_time(req.aw.id, last_b, WR_DELAY);
+        t.tag = '0;
+        if (use_dram) t.due = (u_dram.write(req.aw.addr, now * longint'(clk_ps)) + longint'(clk_ps) - 1) / longint'(clk_ps);
+        else          t.due = due_time(req.aw.id, last_b, WR_DELAY);
         wq.push_back(t);
       end
+
+      if (use_dram) u_dram.tick(now * longint'(clk_ps));
 
       // Write answers first: a write takes effect when its B goes out
       if (!b_busy) begin
@@ -158,18 +192,21 @@ module axi_mem
 
       // Then read answers, with the data as of now
       if (!r_busy) begin
+        automatic logic [(1 << AXI_ID_W)-1:0] older = '0;      // ids with an older read waiting
         r <= '0;
         foreach (rq[i]) begin
-          if (rq[i].due <= now) begin
+          if (use_dram ? !older[rq[i].id] && u_dram.done[rq[i].tag] >= 0 && u_dram.done[rq[i].tag] <= now * longint'(clk_ps)
+                       : rq[i].due <= now) begin
             r <= '{valid: 1'b1, id: rq[i].id, data: read_beat(rq[i].addr), resp: 2'b00, last: 1'b1};
             rq.delete(i);
             break;
           end
+          if (use_dram) older[rq[i].id] = 1'b1;
         end
       end
 
       ar_rdy <= rq.size() < QUEUE;
-      aw_rdy <= wq.size() < QUEUE;
+      aw_rdy <= wq.size() < QUEUE && (!use_dram || u_dram.wr_room());
       now = now + 1;
     end
   end

@@ -9,7 +9,7 @@ stories15M (6 layers, dim 288, vocab 32000) in cycle-accurate simulation
 (Verilator), bit-exact against a Python reference of the same fixed-point
 model.
 
-**315K cycles per generated token, 308x the core alone**, with the NPU streaming
+**315K cycles per generated token, 308x the core alone** (182x with DDR4 timing), with the NPU streaming
 weights for 89% of that time; about 416 tokens per second at the core's
 131 MHz in 45 nm (OpenROAD), for an estimated 136x less on-chip energy.
 
@@ -63,6 +63,20 @@ hash (a check, not the model). From `make results` ([docs/results.md](docs/resul
 |---|---:|---:|---:|---:|
 | stories15M | 97.0M | 3.95M | **315K** | 308x |
 | small (random, 2 layers) | 1.19M | 336K | 14.3K | 83x |
+
+With DRAM timing instead of a fixed latency (`make dram`, [docs/dram.md](docs/dram.md)):
+
+| stories15M | CPU only | CPU + NPU + VPU | Speedup | Tokens per second |
+|---|---:|---:|---:|---:|
+| Fixed latency, 30 cycles (229 ns) | 97.0M | 315K | 308x | 416 |
+| DDR4-2400, 19.2 GB/s | 56.2M | 308K | **182x** | 425 |
+| DDR5-4400, one 32-bit half, 17.6 GB/s | not run | 311K | – | 421 |
+| DDR4-2400, 16 bits, 4.8 GB/s | not run | 569K | – | 230 |
+
+- The accelerated chip barely changes: its own port (8.4 GB/s) is the limit, not the DRAM.
+- The core alone gains most: it waits for one 4-byte weight load at a time, and real DRAM
+  answers sooner than 229 ns.
+- The other numbers here, energy too, use the fixed latency.
 
 Where a stories15M token goes (CPU + NPU + VPU):
 
@@ -212,13 +226,15 @@ tokens go wrong without the one in `soc_wait`.
   positions too) equal the reference in
   all three configurations, with memory latency 1 to 100, jitter, slow
   writes, a 1-wide core and slow MMIO.
+- **DRAM timing**: every command of the model is checked against the DDR4 and DDR5 timing
+  rules by a separate script (`make dram-test`); 16 planted timing bugs are caught.
 - **Core**: its test programs and random programs through the SoC, commit
   trace compared with a reference ISS.
 
 ## Not done
 
-- **Real DRAM**: its bandwidth is unknown: results assume a memory latency of
-  30 cycles and one 64-B beat per cycle.
+- **Energy with DRAM timing**: the CPU-only chip would finish 1.7x sooner, so the 136x
+  would shrink too. Not measured.
 - **Physical design**: only the core is laid out, with default settings
   (it misses its 7.5 ns target by 0.15 ns); one corner; no SRAM macros.
 - **Clock gating the core**: only the NPU and VPU are gated (see Energy).
@@ -236,7 +252,7 @@ tokens go wrong without the one in `soc_wait`.
 ```
 rtl/           soc_top, AXI bridges, arbiter, uncached decode,
                MMIO block, command queue, copy engine, NPU, VPU
-tb/            testbench (counters, console), AXI memory model
+tb/            testbench (counters, console), AXI memory model, DRAM timing
 sw/llm/        the model in C: fixed-point ops, forward pass (CPU, NPU, NPU + VPU builds)
 sw/common/     soc.h: MMIO addresses, commands, wait and fence
 sw/soc_tests/  self-checking tests of MMIO, ordering, copy engine, NPU, VPU
@@ -265,6 +281,9 @@ make llm-sim LLM_NPU=1 LLM_MODEL=stories15M MAX_CYCLES=60000000   # NPU only
 make llm-sim LLM_MODEL=stories15M LLM_STEPS=2 MAX_CYCLES=600000000   # CPU only
 make llm-sim LLM_NPU=1 LLM_PROF=1 ...   # NPU build, CPU time per kind of op
 make results                    # all three configurations, both models (~11 min)
+
+make dram                       # the models on DDR4 and DDR5 timing (~12 min); DRAM=ddr4 works on any simulation target
+make dram-test                  # the DRAM model against the timing rules
 
 make power                      # energy per token (Docker, netlists from scripts/orfs/run.sh)
 

@@ -341,10 +341,11 @@ As built:
     measured apart (done: `LLM_BENCH=1`)
 14. Matmul mode: 4 NPU banks, the prompt 4 tokens at a time (done)
 15. Later steps (4-bit test, energy, clock gating, overlap, chat models,
-    guessed tokens): design log, steps 15 to 22
+    guessed tokens): design log, steps 15 to 24
 
 ## Open questions
 
 - **DDR bandwidth**: one beat per cycle needs about latency-many reads in
   flight. The memory model takes 64 (`MEM_QUEUE`); with 16 the NPU got half
-  the bandwidth (step 5). What a real DDR controller sustains is unknown.
+  the bandwidth (step 5).
+  With DRAM timing (step 24) one DDR4-2400 channel sustains it: within 2%.

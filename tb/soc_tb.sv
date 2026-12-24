@@ -218,6 +218,7 @@ module soc_tb
                  dut.u_core.perf.flushes, MEM_LAT, JITTER, WR_DELAY);
         $display("  I-cache: %0d accesses, %0d misses; D-cache: %0d accesses, %0d misses, %0d writebacks",
                  ic_stats.accesses, ic_stats.misses, dc_stats.accesses, dc_stats.misses, dc_stats.writebacks);
+        u_mem.report();
         foreach (vpu_prof[i, j]) if (vpu_prof[i][j] != 0) $display("VPROF %0d %0d %0d", i, j, vpu_prof[i][j]);
         if (exit_code == 0) begin
           $display("PASS");

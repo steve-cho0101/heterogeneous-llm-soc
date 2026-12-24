@@ -36,6 +36,8 @@
 #   make draft-test           guessed tokens on the RTL, with the small models
 #   make results              cycles per token, three configurations, both models
 #                             (docs/results.md)
+#   make dram                 the models on DDR4 and DDR5 timing (docs/dram.md)
+#   make dram-test            the DRAM timing model against the timing rules
 #   make synth                Yosys: cells, SRAM bits and longest path per block
 #                             (scripts/synth.py; the VPU only with --only vpu)
 #   make power                energy per token (docs/power.md; needs Docker and the
@@ -46,6 +48,8 @@
 # (SEED= picks them), plus WR_DELAY for writes. Core: PRED=0/1/2, ICACHE=/DCACHE= bytes, MSHRS=, WIDTH=1/2.
 # MMIO_LAT=: cycles an MMIO read takes before it samples its register.
 # MEM_QUEUE=: requests of each kind the memory holds (reads in flight).
+# DRAM=ddr4|ddr5|ddr4x32|ddr4x16: DRAM timing instead of these latencies (tb/dram.sv), at 131 MHz;
+# DRAM_NS=: what the controller and PHY add. make dram: the models on each kind (docs/dram.md)
 # MEM_MB=: how much it can hold (a power of two).
 
 TEST        ?= smoke
@@ -64,6 +68,8 @@ MSHRS       ?= 4
 WIDTH       ?= 2
 MMIO_LAT    ?= 2
 MEM_QUEUE   ?= 64
+DRAM        ?=
+DRAM_NS     ?= 40
 MEM_MB      ?= $(if $(filter smollm2-360m,$(LLM_MODEL)),512,$(if $(filter smollm2,$(LLM_MODEL)),256,64))
 TRACE       ?= 1
 
@@ -82,7 +88,7 @@ BUILD := build
 CORE_RTL := $(CORE)/rtl/core_pkg.sv $(sort $(filter-out $(CORE)/rtl/core_pkg.sv $(CORE)/rtl/soc/%,$(shell find $(CORE)/rtl -name '*.sv')))
 SOC_RTL  := rtl/soc_pkg.sv $(sort $(filter-out rtl/soc_pkg.sv,$(wildcard rtl/*.sv)))
 RTL      := $(CORE_RTL) $(SOC_RTL)
-TB       := tb/axi_mem.sv tb/soc_tb.sv
+TB       := tb/dram.sv tb/axi_mem.sv tb/soc_tb.sv
 
 VERILATOR_FLAGS := -Wall -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM --timing -j 0
 
@@ -93,7 +99,7 @@ CFLAGS := -march=rv32im_zicsr -mabi=ilp32 -O2 -nostdlib -nostartfiles -ffreestan
           -mno-relax -T $(CORE)/sw/common/link.ld
 
 .PHONY: all lint sw sim iss check test random urandom models chat-model draft draft-test ref-chat ref-test ref-float-check ref-compare \
-        soc-test llm-host llm-sim llm-prep demo chat results synth power clean
+        soc-test llm-host llm-sim llm-prep demo chat results dram dram-test synth power clean
 .SECONDARY:
 
 all: lint
@@ -121,8 +127,11 @@ $(SIM_BIN): $(RTL) $(TB)
 	  -GDC_BYTES=$(DCACHE) -GMSHRS=$(MSHRS) -GWIDTH=$(WIDTH) -GMMIO_LAT=$(MMIO_LAT) -GMEM_QUEUE=$(MEM_QUEUE) -GMEM_MB=$(MEM_MB) \
 	  --Mdir $(SIM_DIR) -o Vsoc_tb $(RTL) $(TB)
 
+# Run-time arguments for the memory
+MEM_ARGS := $(if $(DRAM),+DRAM=$(DRAM) +DRAM_NS=$(DRAM_NS))
+
 sim: $(SIM_BIN) $(BUILD)/sw/$(TEST).hex
-	$(SIM_BIN) +HEX=$(BUILD)/sw/$(TEST).hex +MAX_CYCLES=$(MAX_CYCLES) +SEED=$(SEED) \
+	$(SIM_BIN) $(MEM_ARGS) +HEX=$(BUILD)/sw/$(TEST).hex +MAX_CYCLES=$(MAX_CYCLES) +SEED=$(SEED) \
 	  $(if $(filter 1,$(TRACE)),+TRACE=$(BUILD)/sim/$(TEST).trace) $(if $(WAVE),+WAVE)
 
 # ---------------------------------------------------------------------------
@@ -186,7 +195,7 @@ test:
 	done; exit $$fail
 
 RUN_FLAGS = --start $(START) --count $(N) -- MEM_LATENCY=$(MEM_LATENCY) JITTER=$(JITTER) WR_DELAY=$(WR_DELAY) \
-            PRED=$(PRED) ICACHE=$(ICACHE) DCACHE=$(DCACHE) MSHRS=$(MSHRS) WIDTH=$(WIDTH) MMIO_LAT=$(MMIO_LAT) MEM_QUEUE=$(MEM_QUEUE)
+            PRED=$(PRED) ICACHE=$(ICACHE) DCACHE=$(DCACHE) MSHRS=$(MSHRS) WIDTH=$(WIDTH) MMIO_LAT=$(MMIO_LAT) MEM_QUEUE=$(MEM_QUEUE) DRAM=$(DRAM) DRAM_NS=$(DRAM_NS)
 
 random:
 	$(PYTHON) scripts/run_random.py --prefix rand $(RUN_FLAGS)
@@ -246,7 +255,7 @@ $(SOC_IMG): ref/*.py
 
 soc-test: $(SIM_BIN) $(SOC_TESTS:%=$(BUILD)/sw/%.hex) $(SOC_IMG)
 	@for t in $(SOC_TESTS); do \
-	  ($(SIM_BIN) +HEX=$(BUILD)/sw/$$t.hex +IMAGE=$(SOC_IMG) +MAX_CYCLES=$(SOC_MAX_CYCLES) +SEED=$(SEED) > $(SIM_DIR)/$$t.log 2>&1; \
+	  ($(SIM_BIN) $(MEM_ARGS) +HEX=$(BUILD)/sw/$$t.hex +IMAGE=$(SOC_IMG) +MAX_CYCLES=$(SOC_MAX_CYCLES) +SEED=$(SEED) > $(SIM_DIR)/$$t.log 2>&1; \
 	   echo $$? > $(SIM_DIR)/$$t.rc) & \
 	done; wait; \
 	fail=0; for t in $(SOC_TESTS); do \
@@ -286,7 +295,7 @@ LLM_VPU    ?= 0
 # The prompt's hash is in the name, so a new prompt makes a new image
 LLM_NAME   := $(LLM_MODEL)_$(LLM_STEPS)_$(shell printf '%s' '$(LLM_PROMPT)' | shasum | cut -c1-6)$(if $(filter 1,$(LLM_ALL)),_all)$(if $(filter 1,$(LLM_DRAFT)),_draft)
 LLM_ELF    := $(if $(filter 1,$(LLM_VPU)),llm_vpu,$(if $(filter 1,$(LLM_NPU)),llm_npu,llm)$(if $(filter 1,$(LLM_PROF)),_prof))
-LLM_RUN    := $(LLM_NAME)_$(LLM_ELF)
+LLM_RUN    := $(LLM_NAME)_$(LLM_ELF)$(if $(DRAM),_$(DRAM)_$(DRAM_NS))
 LLM_IMG    := $(BUILD)/llm/$(LLM_NAME).img
 LLM_SRC    := sw/llm/model.c sw/llm/ops.c
 LLM_HDR    := sw/llm/llm.h sw/llm/ops.h sw/llm/draft.h sw/llm/draft.c
@@ -379,8 +388,22 @@ draft-test:
 	  grep -q "output matches" $(BUILD)/llm/draft_$$m$$s.txt && echo "ok $$m $$s: `grep decode: $(BUILD)/llm/draft_$$m$$s.txt`" \
 	  || { echo "FAIL $$m $$s"; bad=1; }; done; done; [ -z "$$bad" ]
 
+# DRAM timing model: traffic patterns, every command checked against the timing rules
+DRAM_KINDS := ddr4 ddr5 ddr4x32 ddr4x16
+dram-test:
+	@mkdir -p $(BUILD)/dram
+	@$(VERILATOR) --binary $(VERILATOR_FLAGS) -Wno-BLKSEQ -O3 --top-module dram_tb --Mdir $(BUILD)/dram/obj tb/dram.sv tb/dram_tb.sv \
+	  > $(BUILD)/dram/build.log 2>&1 || (tail -20 $(BUILD)/dram/build.log; exit 1)
+	@for k in $(DRAM_KINDS); do ($(BUILD)/dram/obj/Vdram_tb +DRAM=$$k +DRAM_LOG=$(BUILD)/dram/$$k.log > $(BUILD)/dram/$$k.txt; \
+	  $(PYTHON) scripts/dram_check.py $$k $(BUILD)/dram/$$k.log >> $(BUILD)/dram/$$k.txt) & done; wait; \
+	for k in $(DRAM_KINDS); do echo "== $$k"; grep -v '^- ' $(BUILD)/dram/$$k.txt; \
+	  grep -q "every rule holds" $(BUILD)/dram/$$k.txt || bad=1; done; [ -z "$$bad" ]
+
 results:
 	$(PYTHON) scripts/results.py
+
+dram:
+	$(PYTHON) scripts/dram.py
 
 synth:
 	$(PYTHON) scripts/synth.py
@@ -389,9 +412,9 @@ power:
 	$(PYTHON) scripts/power/run.py
 
 llm-sim: $(SIM_BIN) $(BUILD)/sw/$(LLM_ELF).hex $(LLM_IMG)
-	$(SIM_BIN) +HEX=$(BUILD)/sw/$(LLM_ELF).hex +IMAGE=$(LLM_IMG) +CONSOLE=$(BUILD)/llm/$(LLM_RUN).soc.out \
+	$(SIM_BIN) $(MEM_ARGS) +HEX=$(BUILD)/sw/$(LLM_ELF).hex +IMAGE=$(LLM_IMG) +CONSOLE=$(BUILD)/llm/$(LLM_RUN).soc.out \
 	  +MAX_CYCLES=$(MAX_CYCLES) +SEED=$(SEED) > $(BUILD)/llm/$(LLM_RUN).log || (tail -5 $(BUILD)/llm/$(LLM_RUN).log; exit 1)
-	@grep -E "^cycles=" $(BUILD)/llm/$(LLM_RUN).log
+	@grep -E "^(cycles=|DRAM)" $(BUILD)/llm/$(LLM_RUN).log
 	$(PYTHON) scripts/llm_report.py $(BUILD)/llm/$(LLM_RUN).log $(BUILD)/llm/$(LLM_RUN).soc.out $(LLM_IMG:.img=.expected) \
 	  $(if $(filter small%,$(LLM_MODEL)),,$(if $(filter smollm2%,$(LLM_MODEL)),models/$(LLM_MODEL)/tokenizer.json,models/tokenizer.bin))
 
