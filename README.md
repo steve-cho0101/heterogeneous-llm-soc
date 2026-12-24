@@ -62,7 +62,7 @@ hash (a check, not the model). From `make results` ([docs/results.md](docs/resul
 | Model | CPU only | CPU + NPU | CPU + NPU + VPU | Speedup |
 |---|---:|---:|---:|---:|
 | stories15M | 97.0M | 3.95M | **315K** | 308x |
-| small (random, 2 layers) | 1.19M | 336K | 13.7K | 87x |
+| small (random, 2 layers) | 1.19M | 336K | 14.3K | 84x |
 
 Where a stories15M token goes (CPU + NPU + VPU):
 
@@ -80,6 +80,20 @@ Where a stories15M token goes (CPU + NPU + VPU):
   head while the VPU does the last one's softmax. The rest of a token is mostly
   a serial chain. Of the 54K above the floor, 32K is the VPU alone and 20K is
   the NPU's own overhead (x, scales, KV cache, pipeline fill).
+
+### Guessing tokens (speculative decoding)
+
+The CPU guesses up to 3 next tokens, from the text so far and a 512 KB table of common
+sequences. One NPU pass checks them all (matmul mode); the first wrong one ends the pass.
+Same output, no RTL change ([design log](docs/design-log.md), step 22).
+
+| 60 prompts kept out of the table | Speedup | Tokens per second at 131 MHz |
+|---|---:|---:|
+| stories15M | **1.39x** | 416 -> about 575 |
+| SmolLM2 chat | **1.33x** | 53 -> about 70 |
+
+Computed from the reference's passes and their cost on the RTL. Measured on the RTL
+itself: 1.40x over 8 stories. The other tables here are without guessing.
 
 ### A chat model on the same RTL
 
@@ -126,7 +140,7 @@ as SRAMs, and paths through them are not timed.
 | VPU | 0.653 mm² + SRAMs | 132 MHz | synthesis at full size, clock gated; about 0.8 mm² with its SRAMs (estimate). Without gates: 0.693 mm², 126 MHz |
 
 - One clock, set by the core: **about 416 tokens per second** (131 MHz /
-  314.6K cycles).
+  314.7K cycles).
 - The VPU was first at 66 MHz: its multipliers are shared, so timing sees
   every op's worst chain at once (two or three products per cycle for
   NORM and SiLU). Registering every product brought it to 137 MHz with short
@@ -236,7 +250,8 @@ make models                     # download stories15M and its tokenizer (not com
 
 make demo                       # type a prompt, watch it write (STEPS=60 tokens, at most 256)
 make chat-model chat            # download SmolLM2-135M, chat with it (LIMIT=60 tokens per answer)
-make llm-sim LLM_VPU=1 LLM_MODEL=stories15M MAX_CYCLES=20000000   # NPU + VPU, ~3 min
+make draft                      # tables of guessed tokens for both models (~8 min); demo and chat use them
+make llm-sim LLM_VPU=1 LLM_MODEL=stories15M MAX_CYCLES=20000000   # NPU + VPU, ~3 min (LLM_DRAFT=1: guess tokens)
 make llm-sim LLM_NPU=1 LLM_MODEL=stories15M MAX_CYCLES=60000000   # NPU only
 make llm-sim LLM_MODEL=stories15M LLM_STEPS=2 MAX_CYCLES=600000000   # CPU only
 make llm-sim LLM_NPU=1 LLM_PROF=1 ...   # NPU build, CPU time per kind of op
@@ -244,6 +259,7 @@ make results                    # all three configurations, both models (~11 min
 
 make power                      # energy per token (Docker, netlists from scripts/orfs/run.sh)
 
+make draft-test                 # guessed tokens with the small models
 make soc-test                   # MMIO, copy engine, ordering rules, NPU, VPU
 make soc-test MMIO_LAT=60       # slow MMIO reads: stale reads without the dependency
 make test                       # the core's programs, commit trace vs the reference

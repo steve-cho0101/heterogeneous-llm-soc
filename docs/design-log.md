@@ -876,3 +876,58 @@ Decisions as they were made: problem, options, choice, result.
 | First message | 208 ms | 55 s |
 | Second | 122 ms | 43 s |
 | Third | 100 ms | 23 s |
+
+## Step 22: guessing tokens (speculative decoding)
+
+- **Problem**: generation reads every weight for one token. The NPU's matmul mode runs 4
+  tokens on one read, but only the prompt's tokens are known in advance.
+- **Idea**: guess up to 3 next tokens, run them with the known one in one pass, keep them
+  up to the first wrong guess. **Same output, no RTL change.**
+
+| | stories15M | SmolLM2 chat |
+|---|---:|---:|
+| Pass of 1 token | 316K cycles | 2.45M cycles |
+| Pass of 4 (all with logits) | 442K (1.40x) | 3.23M (1.32x) |
+| Speedup, 60 held-out prompts (reference's passes x RTL cost) | **1.39x** | **1.33x** |
+| ... slowest, median, fastest prompt | 1.17x, 1.40x, 1.73x | 1.08x, 1.29x, 2.91x |
+| Speedup measured on the RTL, held-out prompts | 1.40x (8 prompts, 100 tokens each) | 1.43x (5 prompts, 40 tokens each) |
+| Tokens per second at 131 MHz, from the 60 prompts | 416 -> about 575 | 53 -> about 70 |
+
+- One of the 5 chat prompts reached 2.58x and lifts their average: the 60 are the fairer figure.
+- Very short answers (under about 10 tokens) gain nothing.
+
+### Where guesses come from
+
+| Source | stories15M alone | Chat alone |
+|---|---:|---:|
+| The text so far: what followed the same last 2 to 6 tokens | 1.05x | 1.21x |
+| A table built from the model's own answers | 1.37x | 1.07x |
+| Both, table also from public text (chosen) | 1.41x | 1.33x |
+
+(Early experiment, other held-out prompts than above.)
+
+- **Table size**: 512 KB (32K entries) guesses as well as 8 MB. An entry that predicts no better
+  than a shorter one is dropped, and the most useful are kept.
+- **When to stop guessing**: a guess has a sureness; guessing ends when the chance that all are
+  right falls below 10%.
+- The table is not committed: `make draft` builds it from TinyStories and Dolly text and the
+  model's own answers. `make demo` and `make chat` use it if it is there.
+
+### How
+
+- The last layer and argmax now run on the whole batch (`classify`), a logits row per token.
+- **A wrong guess needs no cleanup**: the next pass overwrites its K and V, and attention
+  reads only a token's own past.
+- The guesser (`sw/llm/draft.c`) runs on the CPU, integer only; `ref/draft.py` is its reference.
+- CPU-only and NPU-only programs are byte-identical to before. Without guessing, the VPU
+  build takes the same time on stories15M (314.7K, was 314.6K); the small random model,
+  where the CPU's part is larger, takes 14.3K (was 13.7K).
+
+### Checked
+
+- Tokens and the hash of the kept logits equal the reference: small models, both real models,
+  slow and jittery memory, three-turn chat. The number of passes equals the reference's.
+- C guesses equal Python's (`tests/test_draft.py`).
+- `make draft-test`: tables with a quarter of the entries wrong, runs ending mid-batch. All
+  7 planted bugs are caught. A first version missed two: its table almost never guessed wrong.
+- Not measured: energy. It should drop with the cycles.

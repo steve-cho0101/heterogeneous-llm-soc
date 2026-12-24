@@ -14,7 +14,7 @@ import re
 import sys
 import time
 
-from demo import CLOCK, ROOT, sim_lines, style
+from demo import CLOCK, ROOT, guesses, sim_lines, style
 from ref import export, model as M
 from ref.chat import Chat, turn
 from ref.fixed_model import FixedModel
@@ -99,7 +99,7 @@ def main():
     print("Loading SmolLM2-135M-Instruct ...", flush=True)
     qm = export.quantize(weights)
     del weights
-    data = export.build(qm, [], 0, chat=True)
+    data = export.build(qm, [], 0, chat=True, table=guesses("smollm2"))
     IMAGE.parent.mkdir(parents=True, exist_ok=True)
     if not IMAGE.exists() or IMAGE.read_bytes() != data:
         IMAGE.write_bytes(data)
@@ -153,9 +153,11 @@ def main():
         wall = time.time() - t0
         same = ref.ask(text, limit) == out
         ok &= same
-        hashes = [m for m in marks if m[0] < -2]            # one per answer token: its logits are done
+        hashes = [m for m in marks if m[0] < -2]            # one per pass: its logits are done
         first = hashes[0][1] - marks[0][1]
-        each = (hashes[-1][1] - hashes[0][1]) / (len(hashes) - 1) if len(hashes) > 1 else first
+        # Tokens of the passes after the first (the stop token too; a pass has several if guesses were right)
+        n = len(out) + (chat.unfed == []) - (hashes[1][0] - hashes[0][0]) if len(hashes) > 1 else 0
+        each = (hashes[-1][1] - hashes[0][1]) / n if n else first
         print("\n" + style("2" if same else "31",
               ("matches the reference" if same else "MISMATCH with the reference") +
               f" | at {CLOCK / 1e6:.0f} MHz: first token {first / CLOCK * 1e3:.0f} ms, {CLOCK / each:.0f} tokens/s"

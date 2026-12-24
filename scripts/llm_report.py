@@ -6,7 +6,7 @@
 The log has "MARK <pos> <cycle> <counter>=<n> ..." at the start of
 each position, "MARK <0x80000000 | pos> ..." where the logit hash (a check,
 not the model) starts, and "MARK -1 ..." at the end (sw/llm/model.c). A batch
-of prompt tokens has one mark, at its first position. Prompt
+of prompt tokens, or of a token and guesses, has one mark, at its first position. Prompt
 positions without logits have no hash mark: they are prefill, the rest
 decode. Cycles per token are given for each, without the hash. The console has the tokens and
 logit hash, which must equal the expected file (ref/export.py). With a
@@ -43,8 +43,13 @@ def main() -> None:
         if not sp:
             continue
         # Positions: up to the next start (the last batch: up to the last token)
-        n = sum((b[0] if b[0] >= 0 else n_pos) - a[0] for a, b in sp) if name == "prefill" else len(sp)
-        print(f"{name}: {n} positions, {sum(b[1] - a[1] for a, b in sp) / n:.0f} cycles per token")
+        if name == "prefill":
+            n = sum((b[0] if b[0] >= 0 else n_pos) - a[0] for a, b in sp)
+        else:                                # a pass with guesses covers several
+            at = [m[0] for m in starts if m[0] >= 0] + [n_pos]
+            n = sum(max(1, at[at.index(a[0]) + 1] - a[0]) for a, _ in sp)
+        print(f"{name}: {n} positions, {sum(b[1] - a[1] for a, b in sp) / n:.0f} cycles per token"
+              + (f", {len(sp)} passes" if name == "decode" and len(sp) < n else ""))
         for k, what in (("npu_busy", "NPU busy"), ("vpu_busy", "VPU busy"), ("both_busy", "both busy"),
                         ("idle", "both idle"), ("npu_beats", "NPU read beats")):
             v = sum(b[2][k] - a[2][k] for a, b in sp) / n

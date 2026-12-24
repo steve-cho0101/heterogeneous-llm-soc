@@ -21,7 +21,7 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from ref import export, model as M                          # noqa: E402
+from ref import draft, export, model as M                          # noqa: E402
 from ref.fixed_model import FixedModel                      # noqa: E402
 from ref.run import generate                                # noqa: E402
 from ref.tokenizer import Tokenizer                         # noqa: E402
@@ -57,6 +57,12 @@ def sim_lines(cmd, stdin=subprocess.DEVNULL):
         os.close(parent)
 
 
+def guesses(model):
+    """The model's table of guesses, if `make draft` built it."""
+    p = draft.path(model)
+    return draft.Table.load(p) if p.exists() else None
+
+
 def story(sim, hexf, qm, tok, text, steps):
     prompt = tok.encode(text)
     if len(prompt) >= steps:
@@ -64,7 +70,7 @@ def story(sim, hexf, qm, tok, text, steps):
         return False
     with tempfile.TemporaryDirectory() as d:
         img = pathlib.Path(d) / "demo.img"
-        img.write_bytes(export.build(qm, prompt, steps))
+        img.write_bytes(export.build(qm, prompt, steps, table=guesses("stories15M")))
         console, shown, marks, log = "", 0, [], []
         out = sys.stdout.buffer
         print("\n" + style("2", text), end="", flush=True)
@@ -94,12 +100,13 @@ def story(sim, hexf, qm, tok, text, steps):
     want = generate(FixedModel(qm), prompt, steps)
     ok = toks == want
     dec = [(a, b) for a, b in zip(marks, marks[1:]) if a[0] >= 0 and b[0] < -1]
-    n, cyc = len(dec), sum(b[1] - a[1] for a, b in dec)
+    n, cyc = len(toks) - len(prompt) + (len(toks) <= steps), sum(b[1] - a[1] for a, b in dec)
     busy = {k: sum(b[2][k] - a[2][k] for a, b in dec) / cyc for k in ("npu_busy", "vpu_busy")}
     first = dec[0][1][1] - marks[0][1]
     print(style("1" if ok else "31", "Tokens match the Python reference." if ok else "MISMATCH with the Python reference."))
     print(f"  prompt         {len(prompt)} tokens, first new token after {first / CLOCK * 1e3:.1f} ms at {CLOCK / 1e6:.0f} MHz")
-    print(f"  generated      {n} tokens, {cyc / n / 1e3:.1f}K cycles each: {CLOCK * n / cyc:.0f} tokens/s at {CLOCK / 1e6:.0f} MHz")
+    print(f"  generated      {n} tokens, {cyc / n / 1e3:.1f}K cycles each: {CLOCK * n / cyc:.0f} tokens/s at {CLOCK / 1e6:.0f} MHz"
+          + (f", {n / len(dec):.2f} per pass" if len(dec) < n else ""))
     print(f"  units busy     NPU {100 * busy['npu_busy']:.0f}%, VPU {100 * busy['vpu_busy']:.0f}%")
     print(f"  simulation     {wall:.0f} s here, {len(toks) / wall:.1f} tokens/s")
     return ok

@@ -19,17 +19,20 @@
 #   make ref-float-check      float reference vs llama2.c's run.c: same text
 #   make chat-model           download SmolLM2-135M-Instruct (270 MB)
 #   make ref-chat             chat with it in the fixed-point reference (no RTL)
+#   make draft                tables of guessed tokens for faster generation (needs both models)
 #   make ref-compare          fixed point vs float: agreement, sample text
 #
 #   make llm-host             the model program (sw/llm) natively, vs the reference
 #   make llm-sim              ... on the SoC in simulation: output vs the reference,
 #                             cycles per token (LLM_MODEL=small|stories15M|smollm2,
 #                             LLM_STEPS=8, LLM_PROMPT=<text or ids>; LLM_BENCH=1: a
-#                             64-token prompt; LLM_ALL=1: logits at prompt positions too)
+#                             64-token prompt; LLM_ALL=1: logits at prompt positions too;
+#                             LLM_DRAFT=1: guess tokens, with LLM_VPU=1)
 #   make demo                 type a prompt, watch the simulated SoC write the story
 #                             (STEPS=60 tokens with the prompt, at most 256; PROMPT="...")
 #   make chat                 chat with SmolLM2-135M on the simulated SoC (make chat-model first;
 #                             LIMIT=60 tokens per answer; PROMPT="..." asks once)
+#   make draft-test           guessed tokens on the RTL, with the small models
 #   make results              cycles per token, three configurations, both models
 #                             (docs/results.md)
 #   make synth                Yosys: cells, SRAM bits and longest path per block
@@ -88,7 +91,7 @@ SOC_TESTS := $(sort $(basename $(notdir $(wildcard sw/soc_tests/*.c))))
 CFLAGS := -march=rv32im_zicsr -mabi=ilp32 -O2 -nostdlib -nostartfiles -ffreestanding \
           -mno-relax -T $(CORE)/sw/common/link.ld
 
-.PHONY: all lint sw sim iss check test random urandom models chat-model ref-chat ref-test ref-float-check ref-compare \
+.PHONY: all lint sw sim iss check test random urandom models chat-model draft draft-test ref-chat ref-test ref-float-check ref-compare \
         soc-test llm-host llm-sim llm-prep demo chat results synth power clean
 .SECONDARY:
 
@@ -201,6 +204,12 @@ models:
 chat-model:
 	$(PYTHON) scripts/download.py chat
 
+# Tables of guesses for both models: a few minutes (ref/draft.py)
+draft:
+	$(PYTHON) scripts/download.py text
+	$(PYTHON) -m ref.draft --model stories15M
+	$(PYTHON) -m ref.draft --model smollm2
+
 # Chat with SmolLM2-135M-Instruct in the Python fixed-point model
 ref-chat:
 	@$(PYTHON) -m ref.chat
@@ -247,6 +256,7 @@ soc-test: $(SIM_BIN) $(SOC_TESTS:%=$(BUILD)/sw/%.hex) $(SOC_IMG)
 LLM_MODEL  ?= small
 LLM_ALL    ?= 0
 LLM_BENCH  ?= 0
+LLM_DRAFT  ?= 0
 # 64 prompt tokens: 63 prefill positions, then 8 with logits
 ifeq ($(LLM_BENCH),1)
 LLM_STEPS  ?= 71
@@ -270,18 +280,18 @@ LLM_NPU    ?= 0
 LLM_PROF   ?= 0
 LLM_VPU    ?= 0
 # The prompt's hash is in the name, so a new prompt makes a new image
-LLM_NAME   := $(LLM_MODEL)_$(LLM_STEPS)_$(shell printf '%s' '$(LLM_PROMPT)' | shasum | cut -c1-6)$(if $(filter 1,$(LLM_ALL)),_all)
+LLM_NAME   := $(LLM_MODEL)_$(LLM_STEPS)_$(shell printf '%s' '$(LLM_PROMPT)' | shasum | cut -c1-6)$(if $(filter 1,$(LLM_ALL)),_all)$(if $(filter 1,$(LLM_DRAFT)),_draft)
 LLM_ELF    := $(if $(filter 1,$(LLM_VPU)),llm_vpu,$(if $(filter 1,$(LLM_NPU)),llm_npu,llm)$(if $(filter 1,$(LLM_PROF)),_prof))
 LLM_RUN    := $(LLM_NAME)_$(LLM_ELF)
 LLM_IMG    := $(BUILD)/llm/$(LLM_NAME).img
 LLM_SRC    := sw/llm/model.c sw/llm/ops.c
-LLM_HDR    := sw/llm/llm.h sw/llm/ops.h
+LLM_HDR    := sw/llm/llm.h sw/llm/ops.h sw/llm/draft.h sw/llm/draft.c
 
 $(LLM_IMG): ref/*.py
 	@mkdir -p $(dir $@)
 	$(PYTHON) -m ref.export --model $(LLM_MODEL) --steps $(LLM_STEPS) -o $@ \
 	  $(if $(filter small small_chat,$(LLM_MODEL)),--prompt-tokens "$(LLM_PROMPT)",--prompt "$(LLM_PROMPT)") \
-	  $(if $(filter 1,$(LLM_ALL)),--all-logits)
+	  $(if $(filter 1,$(LLM_ALL)),--all-logits) $(if $(filter 1,$(LLM_DRAFT)),--draft)
 
 $(BUILD)/llm/host: sw/llm/host.c $(LLM_SRC) $(LLM_HDR)
 	@mkdir -p $(dir $@)
@@ -294,12 +304,12 @@ $(BUILD)/sw/llm.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) sw/common/soc.h $(C
 # NPU and VPU (LLM_VPU=1)
 $(BUILD)/sw/llm_vpu.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) sw/common/soc.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common -DLLM_NPU -DLLM_VPU $(CORE)/sw/common/crt0.S sw/llm/main_soc.c $(LLM_SRC) -lgcc -o $@
+	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common -DLLM_NPU -DLLM_VPU $(CORE)/sw/common/crt0.S sw/llm/main_soc.c $(LLM_SRC) sw/llm/draft.c -lgcc -o $@
 
 # ... without the logit hash (make demo)
 $(BUILD)/sw/llm_demo.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) sw/common/soc.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common -DLLM_NPU -DLLM_VPU -DLLM_DEMO $(CORE)/sw/common/crt0.S sw/llm/main_soc.c $(LLM_SRC) -lgcc -o $@
+	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common -DLLM_NPU -DLLM_VPU -DLLM_DEMO $(CORE)/sw/common/crt0.S sw/llm/main_soc.c $(LLM_SRC) sw/llm/draft.c -lgcc -o $@
 
 # Matvecs on the NPU; _prof: cycles per kind of work (LLM_PROF=1)
 $(BUILD)/sw/llm_npu_prof.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) sw/common/soc.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
@@ -355,6 +365,15 @@ chat: $(FAST_BIN) $(BUILD)/sw/llm_demo.hex
 	@$(PYTHON) scripts/chat.py $(FAST_BIN) $(BUILD)/sw/llm_demo.hex $(LIMIT)
 
 llm-prep: $(SIM_BIN) $(BUILD)/sw/$(LLM_ELF).hex $(LLM_IMG)
+
+# Guessed tokens on the RTL: small models, wrong guesses at every place, runs ending mid-batch
+draft-test:
+	@$(MAKE) -s llm-prep LLM_VPU=1 LLM_DRAFT=1 LLM_STEPS=57
+	@for m in small small_chat; do for s in 57 58 59 60; do \
+	  $(MAKE) -s llm-sim LLM_VPU=1 LLM_DRAFT=1 LLM_MODEL=$$m LLM_STEPS=$$s MAX_CYCLES=20000000 > $(BUILD)/llm/draft_$$m$$s.txt 2>&1 & done; done; wait; \
+	for m in small small_chat; do for s in 57 58 59 60; do \
+	  grep -q "output matches" $(BUILD)/llm/draft_$$m$$s.txt && echo "ok $$m $$s: `grep decode: $(BUILD)/llm/draft_$$m$$s.txt`" \
+	  || { echo "FAIL $$m $$s"; bad=1; }; done; done; [ -z "$$bad" ]
 
 results:
 	$(PYTHON) scripts/results.py

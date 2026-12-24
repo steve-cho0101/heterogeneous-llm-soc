@@ -7,7 +7,7 @@
 //   K    [layer][kv head][pos][HSP] int8, rows for the score matvec
 //   V^T  [layer][kv dim][seq]       int8, rows for the weighted-sum matvec
 //   k_m, k_e, v_m, v_e [layer][kv head][pos]   int32 scale pairs
-//   logits [vocab]                  int32
+//   logits [token][vocab]           int32, a row per token of a batch (NB)
 //   vectors (LLM_NPU only)          everything the NPU reads or writes
 //
 // Built with LLM_NPU, the matvecs run on the NPU (rtl/npu.sv). The CPU reads
@@ -16,9 +16,14 @@
 // in .bss (cached) and op_matvec does the work: the CPU-only baseline. With
 // LLM_VPU as well, the element-wise ops run on the VPU too, and the prompt goes
 // NB tokens at a time: they share the matrices, so one MATMUL does NB matvecs.
+// With a draft table in the image, generation does the same: guessed tokens
+// (draft.c) go through with the known one, and count up to the first wrong guess.
 
 #include "llm.h"
 #include "ops.h"
+#ifdef LLM_VPU
+#include "draft.h"
+#endif
 
 // The NPU + VPU build and the native one also run the chat model: heads that
 // share K and V, and FFN vectors over the units' 1024 elements, in two blocks
@@ -139,6 +144,8 @@ NOINLINE static void matvec(const llm_matrix_t *mat, int rows, int cols, const i
        AT(const int32_t *, mat->e), 1, vm, ve, out);
 }
 
+
+#define LOGITS(t) (logits + (t) * (A64(4 * H->vocab) / 4))    // t is 0 without the VPU
 
 static uint32_t hash = 0x811C9DC5u;
 
@@ -299,22 +306,30 @@ SMALL static void forward(const int32_t *token, int pos, int n) {
     }
 }
 
-// Token t's x to logits
-static void classify(int t) {
+// The batch's x to logits: one pass over the embedding for all n tokens
+static void classify(int n) {
     const int dim = H->dim;
-    vrmsnorm(V(x, t), H->rms_final, dim, xb);
-    quant_x8(xb, dim, 0);
-    llm_matrix_t emb = {H->emb_w, H->emb_m, H->emb_e};
-    bn = 1;
-    matvec(&emb, H->vocab, dim, x8, x8m, x8e, logits);
+    EACH(t) {
+        vrmsnorm(V(x, t), H->rms_final, dim, V(xb, t));
+        quant_x8(V(xb, t), dim, t);
+    }
+    soc_matmul(AT(const int8_t *, H->emb_w), A64(dim), H->vocab, (uint32_t)dim, x8, VEC, (uint32_t)n,
+               AT(const int32_t *, H->emb_m), AT(const int32_t *, H->emb_e), 1, x8m, x8e,
+               logits, A64(4 * H->vocab), UNIT_VPU, vpu_n);
+    npu_n++;
 }
 
-// The next token, by the VPU; after it, the logits are readable
-static int argmax_logits(void) {
-    uint32_t a[] = {P(logits), H->vocab, P(best)};
-    vcmd(VOP_ARGMAX, a, 3);
-    vsync();
-    return *best;
+// The token after each of the batch's n, by the VPU, all at once with token 0;
+// after it, the logits are readable
+static int argmax_logits(int t, int n) {
+    if (!t) {
+        EACH(i) {
+            uint32_t a[] = {P(LOGITS(i)), H->vocab, P(best + i)};
+            vcmd(VOP_ARGMAX, a, 3);
+        }
+        vsync();
+    }
+    return best[t];
 }
 #else
 static int32_t qs_m[MAX_HEADS], qs_e[MAX_HEADS];
@@ -390,10 +405,10 @@ static void forward(const int32_t *tokens, int pos, int n) {
 }
 
 // x to logits
-static void classify(int t) {
+static void classify(int n) {
     const int dim = H->dim;
     int32_t m, e;
-    (void)t;
+    (void)n;
     PROF(P_NORM, op_rmsnorm(x, AT(const int32_t *, H->rms_final), dim, xb));
     PROF(P_QUANT, quant(xb, dim, &m, &e));
     llm_matrix_t emb = {H->emb_w, H->emb_m, H->emb_e};
@@ -402,8 +417,10 @@ static void classify(int t) {
 
 static void vsync(void) {}              // the CPU already waited for every result
 
-static int argmax_logits(void) {
+static int argmax_logits(int t, int n) {
     int next;
+    (void)t;
+    (void)n;
     PROF(P_ARGMAX, next = op_argmax(logits, H->vocab));
     return next;
 }
@@ -475,7 +492,7 @@ void llm_run(void) {
     k_e    = (int32_t *)carve(&at, 4 * L * S * NK);
     v_m    = (int32_t *)carve(&at, 4 * L * S * NK);
     v_e    = (int32_t *)carve(&at, 4 * L * S * NK);
-    logits = (int32_t *)carve(&at, 4 * H->vocab);
+    logits = (int32_t *)carve(&at, NB * A64(4 * H->vocab));
 #ifdef LLM_NPU
     int32_t **v32[] = {&x, &xb, &q, &k, &v, &att, &h1, &h3, &g, &s, &p, &pv};
     for (unsigned i = 0; i < sizeof v32 / sizeof v32[0]; i++) *v32[i] = (int32_t *)carve(&at, NB * VEC);
@@ -520,15 +537,29 @@ turn:;
         uint32_t n = 1;
         while (n < NB && pos + n < known && pos + n < steps) n++;
         llm_mark(pos);
-        forward(pos < known ? prompt + pos : &token, (int)pos, (int)n);
+        const int32_t *in = pos < known ? prompt + pos : &token;
+#if NB > 1
+        static uint16_t text[MAX_SEQ + NB];      // every token so far, then guesses
+        static int32_t guess[NB];
+        if (pos < known) {
+            for (uint32_t t = 0; t < n; t++) text[pos + t] = (uint16_t)in[t];
+        } else if (H->draft) {
+            const uint32_t room = steps - pos - 1;
+            text[pos] = (uint16_t)token;
+            n += (uint32_t)draft_guess(text, (int)pos + 1, AT(const uint32_t *, H->draft), H->draft_bits,
+                                       H->draft_threshold, room < DRAFT_MAX ? (int)room : DRAFT_MAX);
+            for (uint32_t t = 0; t < n; t++) guess[t] = text[pos + t];
+            in = guess;
+        }
+#endif
+        forward(in, (int)pos, (int)n);
         for (uint32_t t = 0; t < n; t++, pos++) {
             if (pos < known) token = prompt[pos + 1];
             if (pos >= known || (H->flags & LLM_ALL_LOGITS)) {
-                if (t) llm_mark(pos);
-                classify((int)t);
-                int best_t = argmax_logits();    // VPU build: also makes the logits readable
-                llm_mark(0x80000000u | pos);     // the hash is a check, not the model: timed apart
-                PROF(P_HASH, hash_logits(logits, H->vocab));
+                if (!t) classify((int)n);        // the whole batch
+                int best_t = argmax_logits((int)t, (int)n);    // VPU build: also makes the logits readable
+                if (!t) llm_mark(0x80000000u | pos);     // the hash is a check, not the model: timed apart
+                PROF(P_HASH, hash_logits(LOGITS(t), H->vocab));
                 if (pos >= known) token = best_t;
             } else if (pos + 1 == known) {
                 vsync();                         // prefill ends here: time it to its last result
@@ -539,6 +570,12 @@ turn:;
             }
             llm_putc(',');
             putu((uint32_t)token);
+#if NB > 1
+            if (pos >= known && t + 1 < n && token != in[t + 1]) {
+                pos++;                           // a wrong guess: what follows it doesn't count, and
+                break;                           // the next pass overwrites its K and V
+            }
+#endif
         }
     }
 end:

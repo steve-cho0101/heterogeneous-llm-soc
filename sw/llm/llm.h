@@ -26,7 +26,8 @@ typedef struct {
     uint32_t ffn_blocks, w2b;                   // 2: W2's second half of columns, n_layers x llm_matrix_t
     uint32_t stop;                              // bit t: generating token t ends the run
     uint32_t turn;                              // LLM_CHAT: goes up when the host has written the next message
-    uint32_t reserved[11];
+    uint32_t draft, draft_bits, draft_threshold; // table of guesses (draft.h); 0: none
+    uint32_t reserved[8];
 } llm_header_t;
 
 #define LLM_CHAT       2u            // make chat (LLM_DEMO build): messages come one by one

@@ -15,6 +15,7 @@ import struct
 
 import numpy as np
 
+from . import draft
 from . import fixed_ops as F
 from . import model as M
 from .fixed_model import P_FRAC, P_ROW
@@ -55,7 +56,8 @@ def put_matrix(img: Image, mat: QMatrix) -> list[int]:
     return [img.put(w.tobytes()), img.put(i32(mat.m)), img.put(i32(mat.e))]
 
 
-VECTORS = 16 * 4              # vectors in the scratch area: NPU + VPU build, 4 tokens at a time
+BATCH = 4                     # tokens at a time: NPU + VPU build
+VECTORS = 16 * BATCH          # vectors in the scratch area
 VEC = 4 * 1536                # bytes each (4 * MAX_HIDDEN)
 
 
@@ -65,11 +67,12 @@ def scratch_bytes(c: M.Config) -> int:
     k = c.n_layers * c.n_kv_heads * c.seq_len * a64(hs)      # int8, head rows padded
     vt = c.n_layers * c.kv_dim * c.seq_len                  # int8
     scales = 4 * a64(4 * c.n_layers * c.seq_len * c.n_kv_heads)
-    return a64(k) + a64(vt) + scales + a64(4 * c.vocab_size) + VECTORS * VEC
+    return a64(k) + a64(vt) + scales + BATCH * a64(4 * c.vocab_size) + VECTORS * VEC
 
 
-def build(qm: QModel, prompt: list[int], steps: int, all_logits: bool = False, chat: bool = False) -> bytes:
-    """chat: no prompt yet, but room for one (LLM_CHAT in sw/llm/llm.h)."""
+def build(qm: QModel, prompt: list[int], steps: int, all_logits: bool = False, chat: bool = False,
+          table: draft.Table | None = None) -> bytes:
+    """chat: no prompt yet, but room for one (LLM_CHAT in sw/llm/llm.h). table: to guess tokens with."""
     c = qm.cfg
     n_blocks = len(qm.layers[0].w2)
     assert n_blocks <= 2 and max(c.stop) < 32
@@ -89,6 +92,7 @@ def build(qm: QModel, prompt: list[int], steps: int, all_logits: bool = False, c
     layers_off = img.put(i32(np.array(layers).reshape(-1)))
     w2b = [put_matrix(img, L.w2[1]) for L in qm.layers] if n_blocks == 2 else []
     w2b_off = img.put(i32(np.array(w2b).reshape(-1))) if w2b else 0
+    guesses = [img.put(table.words.astype("<u4").tobytes()), table.bits, table.threshold] if table else [0] * 3
     img.buf += b"\0" * (-len(img.buf) % ALIGN)
     scratch = len(img.buf)
 
@@ -98,7 +102,7 @@ def build(qm: QModel, prompt: list[int], steps: int, all_logits: bool = False, c
               F.EXP2_BITS, F.SIG_RANGE, F.SIG_STEP_BITS,
               emb[0], emb[1], emb[2], rms_final, cos, sin, exp2, sig, layers_off,
               scratch, scratch_bytes(c), int(all_logits) | 2 * chat,
-              c.n_kv_heads, n_blocks, w2b_off, sum(1 << t for t in c.stop)] + [0] * 12
+              c.n_kv_heads, n_blocks, w2b_off, sum(1 << t for t in c.stop), 0, *guesses] + [0] * 8
     assert len(header) == HEADER_WORDS
     img.buf[:4 * HEADER_WORDS] = struct.pack(f"<{HEADER_WORDS}I", *header)
     return bytes(img.buf)
@@ -137,6 +141,7 @@ def main() -> None:
     p.add_argument("--prompt-tokens", help="comma-separated token ids")
     p.add_argument("--steps", type=int, default=8)
     p.add_argument("--all-logits", action="store_true", help="logits at prompt positions too")
+    p.add_argument("--draft", action="store_true", help="with the table of guesses (random models: made from this run, a quarter wrong)")
     p.add_argument("-o", "--out", type=pathlib.Path, required=True)
     a = p.parse_args()
 
@@ -153,9 +158,18 @@ def main() -> None:
     else:
         prompt = [1]
     a.out.parent.mkdir(parents=True, exist_ok=True)
-    data = build(qm, prompt, a.steps, a.all_logits)
+    want = expected(qm, prompt, a.steps, a.all_logits)
+    table = None
+    if a.draft and a.model.startswith("small"):
+        toks = [int(t) for t in want.split()[1].split(",")]
+        entries = [(h, (t + 1) % qm.cfg.vocab_size if i % 4 == 1 else t, 255)      # some wrong on purpose
+                   for i, (h, t, _) in enumerate(draft.count([(toks, 1, 2)]))]
+        table = draft.pack(entries, 10, draft.THRESHOLD)
+    elif a.draft:
+        table = draft.Table.load(draft.path(a.model))
+    data = build(qm, prompt, a.steps, a.all_logits, table=table)
     a.out.write_bytes(data)
-    a.out.with_suffix(".expected").write_text(expected(qm, prompt, a.steps, a.all_logits))
+    a.out.with_suffix(".expected").write_text(want)
     print(f"{a.out}: {len(data)} bytes, sha256 {hashlib.sha256(data).hexdigest()[:16]}")
 
 
