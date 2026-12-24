@@ -11,7 +11,7 @@ model.
 
 **323K cycles per generated token, 301x the core alone**, with the NPU streaming
 weights for 87% of that time; about 405 tokens per second at the core's
-131 MHz in 45 nm (OpenROAD).
+131 MHz in 45 nm (OpenROAD), for an estimated 69x less on-chip energy.
 
 ```
 prompt "Once upon a time" -> "Once upon a time, there was a"
@@ -106,6 +106,24 @@ built from flip-flops (no SRAM macros), so the NPU and VPU areas are high.
 - Estimates: flip-flops at about 4.5 µm² per bit, 45 nm SRAM at about
   0.5-1 µm² per bit. The buffers don't change the clock: the lanes set it.
 
+## Energy (estimate)
+
+A real run is replayed through the gate-level netlists, every net's toggles
+are counted, and OpenROAD turns them into power ([docs/power.md](docs/power.md),
+`make power`). stories15M, one generated token at 131 MHz:
+
+| | CPU only | CPU + NPU + VPU | |
+|---|---:|---:|---|
+| On chip | 51.3 mJ | **0.75 mJ** | 69x less |
+| ... with DRAM (10 to 20 pJ/bit) | 52.7 to 54.0 mJ | 2.2 to 3.6 mJ | 24x to 15x less |
+| Average power on chip | 69 mW | 303 mW | |
+
+- The units draw more power but finish 301x sooner. DRAM, about the same in
+  both, is now the larger part.
+- Nothing is clock gated: an idle NPU uses 77% of its busy power. Gates could
+  take the token to about 0.53 mJ on chip (estimate, not built).
+- Not counted: glitches, the bus, the caches' logic, SRAM leakage.
+
 ## Interfacing with an out-of-order core
 
 The first version left the core unchanged and worked around it: a router
@@ -150,6 +168,7 @@ tokens go wrong without the one in `soc_wait`.
   memory latency of 30 cycles and one 64-B beat per cycle.
 - **Physical design**: only the core is laid out, with default settings
   (it misses its 7.5 ns target by 0.15 ns); one corner; no SRAM macros.
+- **Clock gating**: no block stops its clock when idle (see Energy).
 - **Row padding**: weight rows are padded to 64 bytes (288 -> 320), 9% of
   the weight traffic. The array idles for the padding too, so removing it
   needs a new schedule (a column starts its next row mid-beat), not only
@@ -171,8 +190,8 @@ sw/soc_tests/  self-checking tests of MMIO, ordering, copy engine, NPU, VPU
 sw/tests/      programs compared with the reference ISS (plus core/sw/tests)
 ref/           Python reference: float model, fixed-point model, ops, image export
 tests/         tests of the reference and the C ops
-scripts/       ISS with the SoC's memory map, run report, results table, downloads
-docs/          spec, design log, results, block diagrams
+scripts/       ISS with the SoC's memory map, run report, results table, OpenROAD runs, energy, downloads
+docs/          spec, design log, results, energy, block diagrams
 ```
 
 ## Running
@@ -189,6 +208,8 @@ make llm-sim LLM_NPU=1 LLM_MODEL=stories15M MAX_CYCLES=60000000   # NPU only
 make llm-sim LLM_MODEL=stories15M LLM_STEPS=2 MAX_CYCLES=600000000   # CPU only
 make llm-sim LLM_NPU=1 LLM_PROF=1 ...   # NPU build, CPU time per kind of op
 make results                    # all three configurations, both models (~11 min)
+
+make power                      # energy per token (Docker, netlists from scripts/orfs/run.sh)
 
 make soc-test                   # MMIO, copy engine, ordering rules, NPU, VPU
 make soc-test MMIO_LAT=60       # slow MMIO reads: stale reads without the dependency

@@ -28,6 +28,8 @@
 #                             (docs/results.md)
 #   make synth                Yosys: cells, SRAM bits and longest path per block
 #                             (scripts/synth.py; the VPU only with --only vpu)
+#   make power                energy per token (docs/power.md; needs Docker and the
+#                             netlists of scripts/orfs/run.sh)
 #   make clean
 #
 # Memory: MEM_LATENCY=30 cycles per access, plus 0..JITTER random cycles
@@ -79,7 +81,7 @@ CFLAGS := -march=rv32im_zicsr -mabi=ilp32 -O2 -nostdlib -nostartfiles -ffreestan
           -mno-relax -T $(CORE)/sw/common/link.ld
 
 .PHONY: all lint sw sim iss check test random urandom models ref-test ref-float-check ref-compare \
-        soc-test llm-host llm-sim llm-prep results synth clean
+        soc-test llm-host llm-sim llm-prep results synth power clean
 .SECONDARY:
 
 all: lint
@@ -296,6 +298,9 @@ results:
 
 synth:
 	$(PYTHON) scripts/synth.py
+
+power:
+	$(PYTHON) scripts/power/run.py
 
 llm-sim: $(SIM_BIN) $(BUILD)/sw/$(LLM_ELF).hex $(LLM_IMG)
 	$(SIM_BIN) +HEX=$(BUILD)/sw/$(LLM_ELF).hex +IMAGE=$(LLM_IMG) +CONSOLE=$(BUILD)/llm/$(LLM_RUN).soc.out \

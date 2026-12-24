@@ -694,3 +694,37 @@ Decisions as they were made: problem, options, choice, result.
   4-bit weights still take 3 beats against 5). Scales per group would also need
   new NPU hardware.
 - Not tried: retraining the model for 4-bit weights.
+
+## Step 16: energy per token
+
+- **Problem**: speed, clock and area were known, energy was not. The core's
+  70 mW came from default activity, not from a program.
+
+| Option | Activity comes from | |
+|---|---|---|
+| Default activity | a guess for every net | same answer for busy and idle |
+| RTL toggles on registers | simulation; the tool guesses the logic between | weak on multipliers |
+| **Replay on the gate-level netlist** | every net counted | needs a gate-level simulator that is fast enough |
+
+- **Choice**: replay. The RTL run records each block's ports; a small
+  event-driven simulator (`scripts/power/gatesim.cpp`) runs the netlist on them.
+  It also checks the netlists: outputs equal the RTL's in all 601K cycles after
+  reset, for the core, NPU and VPU.
+- **VPU**: synthesized again at full size, its buffers as SRAM black boxes. The
+  `MAX_N 64` version cannot run stories15M's vectors.
+- **Layout**: only the core has one. The NPU and VPU get its clock tree power
+  per flip-flop and its wire factor (1.70x switching).
+
+| stories15M, one generated token | CPU only | NPU + VPU |
+|---|---:|---:|
+| On chip | 51.3 mJ | **0.75 mJ** (69x less) |
+| DRAM, 10 to 20 pJ/bit | 1.3 to 2.6 mJ | 1.4 to 2.9 mJ |
+| Average power on chip | 69 mW | 303 mW |
+
+- **Found**: clocks dominate. An idle NPU uses 77% of its busy power, the VPU
+  92%; the core 61 mW waiting against 68 mW working. In generation 42% of the
+  NPU's flip-flops never change (mostly the three unused banks).
+- Clock gates on idle units and unused banks: about 0.75 -> 0.53 mJ at best
+  (estimate, not built).
+- With DRAM the gain is 15x to 24x: both versions read the same weights.
+- Not counted: glitches, the bus, the caches' logic, SRAM leakage.
