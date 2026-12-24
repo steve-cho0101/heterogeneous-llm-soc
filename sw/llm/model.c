@@ -4,9 +4,9 @@
 // Scratch area after the image (shared range, uncached), laid out so every
 // NPU operand is 64-byte aligned (HSP: a head's K row padded to 64 bytes):
 //
-//   K    [layer][head][pos][HSP]    int8, rows for the score matvec
-//   V^T  [layer][dim][seq]          int8, rows for the weighted-sum matvec
-//   k_m, k_e, v_m, v_e [layer][head][pos]   int32 scale pairs
+//   K    [layer][kv head][pos][HSP] int8, rows for the score matvec
+//   V^T  [layer][kv dim][seq]       int8, rows for the weighted-sum matvec
+//   k_m, k_e, v_m, v_e [layer][kv head][pos]   int32 scale pairs
 //   logits [vocab]                  int32
 //   vectors (LLM_NPU only)          everything the NPU reads or writes
 //
@@ -20,10 +20,21 @@
 #include "llm.h"
 #include "ops.h"
 
+// The NPU + VPU build and the native one also run the chat model: heads that
+// share K and V, and FFN vectors over the units' 1024 elements, in two blocks
+#if defined(LLM_VPU) || !defined(__riscv)
+#define CHAT 1
+#define MAX_DIM    576
+#define MAX_HIDDEN 1536
+#define MAX_SEQ    512
+#define MAX_HEADS  16
+#else
+#define CHAT 0
 #define MAX_DIM    288
 #define MAX_HIDDEN 768
 #define MAX_SEQ    256
 #define MAX_HEADS  8
+#endif
 #define BOS        1
 #define VEC        (4 * MAX_HIDDEN)    // bytes per vector in the scratch area; token t's copy: t * VEC further
 
@@ -36,6 +47,17 @@ static int8_t  *K, *VT;
 static int32_t *k_m, *k_e, *v_m, *v_e;
 
 #define AT(type, off) ((type)(llm_image + (off)))
+
+static inline int kv_heads(void) { return (int)(CHAT ? H->n_kv_heads : H->n_heads); }
+static inline int blocks(void) { return CHAT ? (int)H->ffn_blocks : 1; }
+static inline int kv_head(int h) { return CHAT ? h * (int)H->n_kv_heads / (int)H->n_heads : h; }
+static inline int stops(int32_t token) {
+    return CHAT ? (uint32_t)token < 32 && (H->stop >> token & 1) : token == BOS;
+}
+// Layer l's W2, block b
+static inline const llm_matrix_t *w2_block(const llm_layer_t *L, int l, int b) {
+    return b ? AT(const llm_matrix_t *, H->w2b) + l : &L->w2;
+}
 
 // LLM_PROF (with LLM_NPU): cycles per kind of work, printed at the end
 #ifdef LLM_PROF
@@ -121,7 +143,7 @@ NOINLINE static void matvec(const llm_matrix_t *mat, int rows, int cols, const i
 static uint32_t hash = 0x811C9DC5u;
 
 static void hash_logits(const int32_t *l, int n) {
-#ifdef LLM_NO_HASH                      // make demo: no check, 5x fewer cycles to simulate
+#ifdef LLM_DEMO                         // make demo, chat: no check, 5x fewer cycles to simulate
     n = 0;
 #endif
     for (int i = 0; i < n; i++) {
@@ -179,6 +201,7 @@ _Static_assert(4 * MAX_SEQ <= HALF && HALF % 64 == 0, "two score vectors per VEC
 // cache before any token's attention, which reads only its own past.
 SMALL static void forward(const int32_t *token, int pos, int n) {
     const int dim = H->dim, hid = H->hidden, nh = H->n_heads, hs = dim / nh, seq = H->seq_len;
+    const int nkv = kv_heads(), kvd = nkv * hs, nb = blocks(), bh = hid / nb;
     const int hsp = (int)A64(hs);
     const llm_layer_t *layers = AT(const llm_layer_t *, H->layers);
     bn = n;
@@ -192,17 +215,17 @@ SMALL static void forward(const int32_t *token, int pos, int n) {
 
     for (int l = 0; l < (int)H->n_layers; l++) {
         const llm_layer_t *L = &layers[l];
-        int8_t  *Kl = K + l * nh * seq * hsp, *VTl = VT + l * dim * seq;
-        int32_t *kml = k_m + l * nh * seq, *kel = k_e + l * nh * seq;
-        int32_t *vml = v_m + l * nh * seq, *vel = v_e + l * nh * seq;
+        int8_t  *Kl = K + l * nkv * seq * hsp, *VTl = VT + l * kvd * seq;
+        int32_t *kml = k_m + l * nkv * seq, *kel = k_e + l * nkv * seq;
+        int32_t *vml = v_m + l * nkv * seq, *vel = v_e + l * nkv * seq;
 
         EACH(t) {
             vrmsnorm(V(x, t), L->rms_att, dim, V(xb, t));
             quant_x8(V(xb, t), dim, t);
         }
         matvec(&L->wq, dim, dim, x8, x8m, x8e, q);
-        matvec(&L->wk, dim, dim, x8, x8m, x8e, k);
-        matvec(&L->wv, dim, dim, x8, x8m, x8e, v);
+        matvec(&L->wk, kvd, dim, x8, x8m, x8e, k);
+        matvec(&L->wv, kvd, dim, x8, x8m, x8e, v);
         EACH(t) {
             const int pt = pos + t;
             const int32_t *cos = AT(const int32_t *, H->rope_cos) + pt * (hs / 2);
@@ -210,14 +233,14 @@ SMALL static void forward(const int32_t *token, int pos, int n) {
             for (int i = 0; i < 2; i++) {
                 npu_ahead = 2 - i;           // q needs only Wq done, k also Wk
                 int32_t *u = V(i ? k : q, t);
-                uint32_t a[] = {P(u), P(cos), P(sin), (uint32_t)dim, (uint32_t)hs, P(u)};
+                uint32_t a[] = {P(u), P(cos), P(sin), (uint32_t)(i ? kvd : dim), (uint32_t)hs, P(u)};
                 vcmd(VOP_ROPE, a, 6);
             }
             // Per head: K rows, V^T columns (strided bytes), q (its scales per head)
-            vquant(V(k, t), dim, hs, Kl + pt * hsp, 1, seq * hsp, kml + pt, kel + pt, 4 * seq);
+            vquant(V(k, t), kvd, hs, Kl + pt * hsp, 1, seq * hsp, kml + pt, kel + pt, 4 * seq);
             vquant(V(q, t), dim, hs, q8 + t * VEC, 1, hsp, qsm + t, qse + t, 4 * NB);
             npu_ahead = 0;
-            vquant(V(v, t), dim, hs, VTl + pt, seq, hs * seq, vml + pt, vel + pt, 4 * seq);
+            vquant(V(v, t), kvd, hs, VTl + pt, seq, hs * seq, vml + pt, vel + pt, 4 * seq);
         }
 
         // Matvecs run to the batch's last position. Token t uses its first
@@ -226,11 +249,14 @@ SMALL static void forward(const int32_t *token, int pos, int n) {
         // The NPU scores head h + 1 while the VPU works on head h's scores.
         const int len = pos + n;
         for (int i = 0; i <= nh; i++) {
-            if (i < nh)
-                mv(Kl + i * seq * hsp, hsp, len, hs, q8 + i * hsp, kml + i * seq, kel + i * seq, 1,
+            if (i < nh) {
+                const int kh = kv_head(i);
+                mv(Kl + kh * seq * hsp, hsp, len, hs, q8 + i * hsp, kml + kh * seq, kel + kh * seq, 1,
                    qsm + i * NB, qse + i * NB, s + (i & 1) * (HALF / 4));
+            }
             const int h = i - 1;
             if (h < 0) continue;
+            const int kh = kv_head(h);
             int32_t *sh = s + (h & 1) * (HALF / 4), *pm = p8m + (h & 1) * NB, *pe = p8e + (h & 1) * NB;
             int8_t *ph = p8 + (h & 1) * HALF;
             npu_ahead = i < nh;
@@ -242,14 +268,14 @@ SMALL static void forward(const int32_t *token, int pos, int n) {
                     vcmd(VOP_SOFTMAX, a, 6);
                 }
                 {
-                    uint32_t a[] = {P(p), P(vml + h * seq), P(vel + h * seq), (uint32_t)m,
+                    uint32_t a[] = {P(p), P(vml + kh * seq), P(vel + kh * seq), (uint32_t)m,
                                     (uint32_t)H->p_frac, P(pv)};
                     vcmd(VOP_MULSC, a, 6);
                 }
                 vquant(pv, m, m, ph + t * VEC, 1, 0, pm + t, pe + t, 0);
             }
             npu_ahead = 0;
-            mv(VTl + h * hs * seq, seq, hs, len, ph, &H->p_row_m, &H->p_row_e, 0,
+            mv(VTl + kh * hs * seq, seq, hs, len, ph, &H->p_row_m, &H->p_row_e, 0,
                pm, pe, att + h * hs);
         }
 
@@ -262,12 +288,14 @@ SMALL static void forward(const int32_t *token, int pos, int n) {
         }
         matvec(&L->w1, hid, dim, x8, x8m, x8e, h1);
         matvec(&L->w3, hid, dim, x8, x8m, x8e, h3);
-        EACH(t) {
-            v2(VOP_SILU, V(h1, t), V(h3, t), hid, g);
-            quant_x8(g, hid, t);
+        for (int b = 0; b < nb; b++) {
+            EACH(t) {
+                v2(VOP_SILU, V(h1, t) + b * bh, V(h3, t) + b * bh, bh, g);
+                quant_x8(g, bh, t);
+            }
+            matvec(w2_block(L, l, b), dim, bh, x8, x8m, x8e, xb);
+            EACH(t) v2(VOP_ADD, V(x, t), V(xb, t), dim, V(x, t));
         }
-        matvec(&L->w2, dim, hid, x8, x8m, x8e, xb);
-        EACH(t) v2(VOP_ADD, V(x, t), V(xb, t), dim, V(x, t));
     }
 }
 
@@ -297,6 +325,7 @@ static void quant(const int32_t *in, int n, int32_t *m, int32_t *e) {
 
 static void forward(const int32_t *tokens, int pos, int n) {
     const int dim = H->dim, hid = H->hidden, nh = H->n_heads, hs = dim / nh, seq = H->seq_len;
+    const int nkv = CHAT ? kv_heads() : nh, kvd = CHAT ? nkv * hs : dim, nb = blocks(), bh = CHAT ? hid / nb : hid;
     const int hsp = (int)A64(hs);
     const llm_layer_t *layers = AT(const llm_layer_t *, H->layers);
     const int32_t *cos = AT(const int32_t *, H->rope_cos) + pos * (hs / 2);
@@ -310,33 +339,36 @@ static void forward(const int32_t *tokens, int pos, int n) {
 
     for (int l = 0; l < (int)H->n_layers; l++) {
         const llm_layer_t *L = &layers[l];
-        int8_t  *Kl = K + l * nh * seq * hsp, *VTl = VT + l * dim * seq;
-        int32_t *kml = k_m + l * nh * seq, *kel = k_e + l * nh * seq;
-        int32_t *vml = v_m + l * nh * seq, *vel = v_e + l * nh * seq;
+        int8_t  *Kl = K + l * nkv * seq * hsp, *VTl = VT + l * kvd * seq;
+        int32_t *kml = k_m + l * nkv * seq, *kel = k_e + l * nkv * seq;
+        int32_t *vml = v_m + l * nkv * seq, *vel = v_e + l * nkv * seq;
 
         PROF(P_NORM, op_rmsnorm(x, AT(const int32_t *, L->rms_att), dim, xb));
         PROF(P_QUANT, quant(xb, dim, &m, &e));
         matvec(&L->wq, dim, dim, x8, m, e, q);
-        matvec(&L->wk, dim, dim, x8, m, e, k);
-        matvec(&L->wv, dim, dim, x8, m, e, v);
+        matvec(&L->wk, kvd, dim, x8, m, e, k);
+        matvec(&L->wv, kvd, dim, x8, m, e, v);
         PROF(P_ROPE, op_rope(q, cos, sin, dim, hs));
-        PROF(P_ROPE, op_rope(k, cos, sin, dim, hs));
+        PROF(P_ROPE, op_rope(k, cos, sin, kvd, hs));
 
         // Per head (quantizing each head alone is the same as groups of hs)
         for (int h = 0; h < nh; h++) {
+          if (h < nkv) {
             PROF(P_QUANT, op_quantize(k + h * hs, hs, hs, Kl + (h * seq + pos) * hsp, 1,
                         kml + h * seq + pos, kel + h * seq + pos));
             PROF(P_QUANT, op_quantize(v + h * hs, hs, hs, VTl + h * hs * seq + pos, seq,
                         vml + h * seq + pos, vel + h * seq + pos));
+          }
             PROF(P_QUANT, op_quantize(q + h * hs, hs, hs, q8 + h * hsp, 1, qs_m + h, qs_e + h));
         }
         for (int h = 0; h < nh; h++) {
-            mv(Kl + h * seq * hsp, hsp, pos + 1, hs, q8 + h * hsp, kml + h * seq, kel + h * seq, 1,
+            const int kh = kv_head(h);
+            mv(Kl + kh * seq * hsp, hsp, pos + 1, hs, q8 + h * hsp, kml + kh * seq, kel + kh * seq, 1,
                qs_m[h], qs_e[h], s);
             PROF(P_SOFTMAX, op_softmax(s, pos + 1, p));
-            PROF(P_SCALES, op_mul_scales(p, vml + h * seq, vel + h * seq, 1, pos + 1, H->p_frac, pv));
+            PROF(P_SCALES, op_mul_scales(p, vml + kh * seq, vel + kh * seq, 1, pos + 1, H->p_frac, pv));
             PROF(P_QUANT, op_quantize(pv, pos + 1, pos + 1, p8, 1, &m, &e));
-            mv(VTl + h * hs * seq, seq, hs, pos + 1, p8, &H->p_row_m, &H->p_row_e, 0,
+            mv(VTl + kh * hs * seq, seq, hs, pos + 1, p8, &H->p_row_m, &H->p_row_e, 0,
                m, e, att + h * hs);
         }
 
@@ -349,9 +381,11 @@ static void forward(const int32_t *tokens, int pos, int n) {
         matvec(&L->w1, hid, dim, x8, m, e, h1);
         matvec(&L->w3, hid, dim, x8, m, e, h3);
         PROF(P_SILU, op_silu_mul(h1, h3, hid, g));
-        PROF(P_QUANT, quant(g, hid, &m, &e));
-        matvec(&L->w2, dim, hid, x8, m, e, xb);
-        PROF(P_ADD, op_add(x, xb, dim, x));
+        for (int b = 0; b < nb; b++) {
+            PROF(P_QUANT, quant(g + b * bh, bh, &m, &e));
+            matvec(w2_block(L, l, b), dim, bh, x8, m, e, xb);
+            PROF(P_ADD, op_add(x, xb, dim, x));
+        }
     }
 }
 
@@ -395,6 +429,23 @@ static uint8_t *carve(uint8_t **at, uint32_t bytes) {
     return r;
 }
 
+#ifdef LLM_DEMO
+// make chat: ask the host for the next message and wait for it. It appends the
+// tokens to the prompt, sets n_prompt and steps, then raises turn (the
+// testbench does this, tb/soc_tb.sv). n_prompt 0 ends the run.
+static int next_turn(void) {
+    static uint32_t seen;
+    if (!(H->flags & LLM_CHAT)) return 0;
+    llm_mark(LLM_NEXT_TURN);
+    while (((const volatile llm_header_t *)H)->turn == seen) {}
+    seen++;
+    soc_fence();
+    return H->n_prompt != 0;
+}
+#else
+#define next_turn() 0
+#endif
+
 #ifndef LLM_NPU
 static int32_t x_[MAX_DIM], xb_[MAX_DIM], q_[MAX_DIM], k_[MAX_DIM], v_[MAX_DIM], att_[MAX_DIM];
 static int32_t h1_[MAX_HIDDEN], h3_[MAX_HIDDEN], g_[MAX_HIDDEN];
@@ -405,8 +456,10 @@ static int8_t  x8_[MAX_HIDDEN], q8_[MAX_HEADS * A64(MAX_DIM / MAX_HEADS)], p8_[M
 void llm_run(void) {
     H = (const llm_header_t *)llm_image;
     const uint32_t L = H->n_layers, S = H->seq_len, D_ = H->dim, NH = H->n_heads, HS = D_ / NH;
+    const uint32_t NK = CHAT ? H->n_kv_heads : NH, KD = CHAT ? NK * HS : D_;
     if (H->magic != LLM_MAGIC || D_ > MAX_DIM || H->hidden > MAX_HIDDEN || S > MAX_SEQ ||
-        NH > MAX_HEADS || NH * A64(HS) > VEC || HS % 16 || S % 64) {
+        NH > MAX_HEADS || NH * A64(HS) > VEC || HS % 16 || S % 64 ||
+        (CHAT && (H->ffn_blocks < 1 || H->ffn_blocks > 2 || !NK || NK > NH))) {
         puts_("bad image\n");
         return;
     }
@@ -416,12 +469,12 @@ void llm_run(void) {
     ops_init(&c);
 
     uint8_t *at = llm_scratch;
-    K      = (int8_t *)carve(&at, L * NH * S * A64(HS));
-    VT     = (int8_t *)carve(&at, L * D_ * S);
-    k_m    = (int32_t *)carve(&at, 4 * L * S * NH);
-    k_e    = (int32_t *)carve(&at, 4 * L * S * NH);
-    v_m    = (int32_t *)carve(&at, 4 * L * S * NH);
-    v_e    = (int32_t *)carve(&at, 4 * L * S * NH);
+    K      = (int8_t *)carve(&at, L * NK * S * A64(HS));
+    VT     = (int8_t *)carve(&at, L * KD * S);
+    k_m    = (int32_t *)carve(&at, 4 * L * S * NK);
+    k_e    = (int32_t *)carve(&at, 4 * L * S * NK);
+    v_m    = (int32_t *)carve(&at, 4 * L * S * NK);
+    v_e    = (int32_t *)carve(&at, 4 * L * S * NK);
     logits = (int32_t *)carve(&at, 4 * H->vocab);
 #ifdef LLM_NPU
     int32_t **v32[] = {&x, &xb, &q, &k, &v, &att, &h1, &h3, &g, &s, &p, &pv};
@@ -452,13 +505,18 @@ void llm_run(void) {
     soc_fence();
 #endif
 
+#ifdef LLM_DEMO
+    if ((H->flags & LLM_CHAT) && !next_turn()) return;
+#endif
     const int32_t *prompt = AT(const int32_t *, H->prompt);
     int32_t token = prompt[0];
     puts_("T ");
     putu((uint32_t)token);
+    uint32_t pos = 0;
+turn:;
     const uint32_t steps = H->steps < S ? H->steps : S;
     const uint32_t known = H->n_prompt - 1;      // positions whose next token the prompt gives
-    for (uint32_t pos = 0; pos < steps;) {
+    while (pos < steps) {
         uint32_t n = 1;
         while (n < NB && pos + n < known && pos + n < steps) n++;
         llm_mark(pos);
@@ -475,12 +533,16 @@ void llm_run(void) {
             } else if (pos + 1 == known) {
                 vsync();                         // prefill ends here: time it to its last result
             }
-            if (token == BOS) goto end;
+            if ((!CHAT || pos >= known) && stops(token)) {
+                pos++;
+                goto end;
+            }
             llm_putc(',');
             putu((uint32_t)token);
         }
     }
 end:
+    if (next_turn()) goto turn;                  // the KV cache holds the first pos tokens
     llm_mark(0xFFFFFFFFu);
     puts_("\nH ");
     puthex(hash);

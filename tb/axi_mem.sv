@@ -1,6 +1,7 @@
 // axi_mem.sv
 // Memory behind the AXI port, for simulation (DDR on F2). Behavioral: not for
-// synthesis. Sparse, so any 32-bit address is memory and reads 0 until written.
+// synthesis. Any 32-bit address is memory and reads 0 until written: 4 KiB pages
+// are taken from a pool of MEM_MB on the first write.
 //
 //   - takes one read and one write (AW + W together) per cycle, up to QUEUE of
 //     each outstanding; gives one R and one B per cycle: 64 B/cycle each way
@@ -19,7 +20,8 @@ module axi_mem
   parameter int LATENCY = 30,
   parameter int JITTER  = 0,
   parameter int WR_DELAY = 0,
-  parameter int QUEUE   = 64
+  parameter int QUEUE   = 64,
+  parameter int MEM_MB  = 64          // a power of two
 )(
   input  logic      clk,
   input  logic      rst,
@@ -27,9 +29,12 @@ module axi_mem
   output axi_resp_t resp
 );
 
-  localparam int WPB = AXI_STRB_W / 4;   // words per beat
-
-  logic [31:0] mem [int unsigned];       // word index -> word
+  localparam int PAGES = 256 * MEM_MB, PW = $clog2(PAGES);
+  axi_data_t       pool [PAGES * 64];
+  logic [PW-1:0]   pages [int unsigned];     // address / 4 KiB -> page of the pool
+  int              n_pages = 0;
+  int unsigned     rd_tag = '1;              // the page last read
+  logic [PW-1:0]   rd_page;
 
   typedef struct {
     axi_id_t     id;
@@ -55,30 +60,28 @@ module axi_mem
 
   // Called by the testbench to load a program or data
   function automatic void write_word(int unsigned addr, logic [31:0] data);
-    mem[addr >> 2] = data;
-  endfunction
-
-  function automatic logic [31:0] read_word(int unsigned addr);
-    return mem.exists(addr >> 2) ? mem[addr >> 2] : 32'h0;
+    write_beat(addr, axi_data_t'(data) << (32 * addr[5:2]), axi_strb_t'(4'hF) << (4 * addr[5:2]));
   endfunction
 
   function automatic axi_data_t read_beat(int unsigned addr);
-    axi_data_t d;
-    int unsigned base = addr & ~(32'(AXI_STRB_W - 1));
-    for (int k = 0; k < WPB; k++) d[32*k +: 32] = read_word(base + 4*k);
-    return d;
+    if (addr >> 12 != rd_tag) begin
+      if (!pages.exists(addr >> 12)) return '0;
+      rd_tag = addr >> 12;
+      rd_page = pages[rd_tag];
+    end
+    return pool[{rd_page, addr[11:6]}];
   endfunction
 
   function automatic void write_beat(int unsigned addr, axi_data_t data, axi_strb_t strb);
-    int unsigned base = addr & ~(32'(AXI_STRB_W - 1));
-    for (int k = 0; k < WPB; k++) begin
-      if (strb[4*k +: 4] != 0) begin
-        logic [31:0] w = read_word(base + 4*k);
-        for (int j = 0; j < 4; j++)
-          if (strb[4*k + j]) w[8*j +: 8] = data[32*k + 8*j +: 8];
-        mem[(base + 4*k) >> 2] = w;
-      end
+    axi_data_t m;
+    if (!pages.exists(addr >> 12)) begin
+      if (n_pages == PAGES) $fatal(1, "axi_mem: over %0d MB written (MEM_MB)", MEM_MB);
+      for (int i = 0; i < 64; i++) pool[n_pages * 64 + i] = '0;
+      pages[addr >> 12] = PW'(n_pages);
+      n_pages++;
     end
+    for (int j = 0; j < AXI_STRB_W; j++) m[8*j +: 8] = {8{strb[j]}};
+    pool[{pages[addr >> 12], addr[11:6]}] = (pool[{pages[addr >> 12], addr[11:6]}] & ~m) | (data & m);
   endfunction
 
   function automatic longint due_time(axi_id_t id, ref longint last [axi_id_t], input int extra);

@@ -34,10 +34,10 @@ def style(code, s):
     return f"\033[{code}m{s}\033[0m" if TTY else s
 
 
-def sim_lines(cmd):
+def sim_lines(cmd, stdin=subprocess.DEVNULL):
     """The simulator's output by line, as it comes (on a pipe it would be held back)."""
     parent, child = pty.openpty()
-    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=child, stderr=child)
+    p = subprocess.Popen(cmd, stdin=stdin, stdout=child, stderr=child)
     os.close(child)
     buf = b""
     try:

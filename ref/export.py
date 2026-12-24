@@ -22,7 +22,7 @@ from .quantize import QMatrix, QModel, quantize
 
 MAGIC = 0x324D4C4C            # "LLM2"
 ALIGN = 64
-HEADER_WORDS = 32
+HEADER_WORDS = 48
 LAYER_WORDS = 2 + 7 * 3       # rms_att, rms_ffn, then (w, m, e) for wq wk wv wo w1 w2 w3
 
 
@@ -56,45 +56,49 @@ def put_matrix(img: Image, mat: QMatrix) -> list[int]:
 
 
 VECTORS = 16 * 4              # vectors in the scratch area: NPU + VPU build, 4 tokens at a time
-VEC = 4 * 768                 # bytes each (4 * MAX_HIDDEN)
+VEC = 4 * 1536                # bytes each (4 * MAX_HIDDEN)
 
 
 def scratch_bytes(c: M.Config) -> int:
     """KV cache and its scales, logits, vectors: see sw/llm/model.c."""
     hs = c.dim // c.n_heads
-    k = c.n_layers * c.n_heads * c.seq_len * a64(hs)      # int8, head rows padded
-    vt = c.n_layers * c.dim * c.seq_len                  # int8
-    scales = 4 * a64(4 * c.n_layers * c.seq_len * c.n_heads)
+    k = c.n_layers * c.n_kv_heads * c.seq_len * a64(hs)      # int8, head rows padded
+    vt = c.n_layers * c.kv_dim * c.seq_len                  # int8
+    scales = 4 * a64(4 * c.n_layers * c.seq_len * c.n_kv_heads)
     return a64(k) + a64(vt) + scales + a64(4 * c.vocab_size) + VECTORS * VEC
 
 
-def build(qm: QModel, prompt: list[int], steps: int, all_logits: bool = False) -> bytes:
+def build(qm: QModel, prompt: list[int], steps: int, all_logits: bool = False, chat: bool = False) -> bytes:
+    """chat: no prompt yet, but room for one (LLM_CHAT in sw/llm/llm.h)."""
     c = qm.cfg
-    if c.n_kv_heads != c.n_heads or len(qm.layers[0].w2) > 1:
-        raise SystemExit("the C program (sw/llm) does not support shared K/V heads or split vectors yet")
+    n_blocks = len(qm.layers[0].w2)
+    assert n_blocks <= 2 and max(c.stop) < 32
     img = Image()
     emb = put_matrix(img, qm.embedding)
     rms_final = img.put(i32(qm.rms_final))
     cos, sin = img.put(i32(qm.rope_cos)), img.put(i32(qm.rope_sin))
     exp2 = img.put(i32(F.EXP2_LUT))
     sig = img.put(i32(F.SIG_LUT))
-    prompt_off = img.put(i32(prompt))
+    prompt_off = img.put(i32([0] * c.seq_len if chat else prompt))
     layers = []
     for L in qm.layers:
         words = [img.put(i32(L.rms_att)), img.put(i32(L.rms_ffn))]
-        for mat in (L.wq, L.wk, L.wv, L.wo, L.w1, *L.w2, L.w3):
+        for mat in (L.wq, L.wk, L.wv, L.wo, L.w1, L.w2[0], L.w3):
             words += put_matrix(img, mat)
         layers.append(words)
     layers_off = img.put(i32(np.array(layers).reshape(-1)))
+    w2b = [put_matrix(img, L.w2[1]) for L in qm.layers] if n_blocks == 2 else []
+    w2b_off = img.put(i32(np.array(w2b).reshape(-1))) if w2b else 0
     img.buf += b"\0" * (-len(img.buf) % ALIGN)
     scratch = len(img.buf)
 
     header = [MAGIC, c.dim, c.hidden_dim, c.n_layers, c.n_heads, c.vocab_size, c.seq_len,
-              len(prompt), steps, prompt_off,
+              0 if chat else len(prompt), steps, prompt_off,
               F.LOG2E, F.INV127[0], F.INV127[1], F.RMS_EPS, P_ROW[0], P_ROW[1], P_FRAC,
               F.EXP2_BITS, F.SIG_RANGE, F.SIG_STEP_BITS,
               emb[0], emb[1], emb[2], rms_final, cos, sin, exp2, sig, layers_off,
-              scratch, scratch_bytes(c), int(all_logits)]
+              scratch, scratch_bytes(c), int(all_logits) | 2 * chat,
+              c.n_kv_heads, n_blocks, w2b_off, sum(1 << t for t in c.stop)] + [0] * 12
     assert len(header) == HEADER_WORDS
     img.buf[:4 * HEADER_WORDS] = struct.pack(f"<{HEADER_WORDS}I", *header)
     return bytes(img.buf)
@@ -129,7 +133,7 @@ def expected(qm: QModel, prompt: list[int], steps: int, all_logits: bool = False
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--model", default="small")
-    p.add_argument("--prompt", help="text (stories15M)")
+    p.add_argument("--prompt", help="text (stories15M), or a question (smollm2: the chat format is added)")
     p.add_argument("--prompt-tokens", help="comma-separated token ids")
     p.add_argument("--steps", type=int, default=8)
     p.add_argument("--all-logits", action="store_true", help="logits at prompt positions too")
@@ -139,6 +143,10 @@ def main() -> None:
     qm = quantize(M.get(a.model))
     if a.prompt_tokens:
         prompt = [int(t) for t in a.prompt_tokens.split(",")]
+    elif a.prompt and a.model == "smollm2":
+        from .chat import turn
+        from .tokenizer import BpeTokenizer
+        prompt = turn(BpeTokenizer(M.MODELS / "smollm2/tokenizer.json"), a.prompt)
     elif a.prompt:
         from .tokenizer import Tokenizer
         prompt = Tokenizer(M.MODELS / "tokenizer.bin", qm.cfg.vocab_size).encode(a.prompt)

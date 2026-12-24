@@ -830,4 +830,50 @@ Decisions as they were made: problem, options, choice, result.
   format, and the tokenizer on 120,000 strings. Compare with the tokenizer file itself:
   the `transformers` wrapper (5.27) drops its digit rule.
 - `small_chat` is a random model of the same structure, for simulation tests.
-- Not done: the C program and the image format; `ref.export` refuses these models.
+
+## Step 20: the chat model on the SoC
+
+- **Result**: the simulated RTL answers "What is the capital of France?" with "The
+  capital of France is Paris.", tokens and logit hash equal to the reference.
+  **No RTL change.**
+
+| SmolLM2-135M-Instruct, 45-token run | Cycles | At 131 MHz |
+|---|---:|---:|
+| Generated token | 2.45M | 53 tokens/s |
+| ... NPU / VPU busy (both: 75K) | 2.24M / 278K | |
+| Prompt token | 689K | 190 tokens/s |
+| Question to the first new token (37 tokens) | 27.3M | 208 ms |
+
+- 9x the weights of stories15M, 7.8x the cycles: 576-byte rows need no padding.
+- **Image**: the header grew from 32 to 48 words (K/V heads, W2's second block, stop
+  tokens); the old fields did not move.
+- **C program**: only the NPU + VPU and native builds know the new structure, so
+  the published baselines stay: NPU only is byte-identical, CPU only differs by two
+  swapped stack stores.
+- **Testbench memory**: 4 KiB pages from a pool instead of one map entry per word
+  (`MEM_MB`, 256 for this model). About 5% faster too.
+- **Tests**: `small_chat` on the RTL in five stress configurations and with every logit
+  checked; sharing the wrong K/V heads, or using W2's first block twice, fails.
+- Step 18's stories15M decode is now 314.6K (was 314.5K, +0.03%): the program changed,
+  the hardware did not. 308x the CPU alone.
+
+### `make chat`
+
+- **Problem**: a new simulation per message would read the whole conversation again
+  (0.7M cycles per token).
+- **Choice**: one simulation for the whole conversation. The program marks that it wants
+  a message and polls a header word; the testbench reads the message from stdin into
+  memory and raises the word, as a host would. The KV cache keeps the earlier turns.
+- An answer cut by `LIMIT` leaves its last token out of the KV cache: it is sent
+  again in front of the next message.
+- **Faster simulator** for `make demo` and `make chat`: no waves, compiled with a
+  profile of itself (1.4-1.6x). Verilator threads did not help.
+- **Checked**: every answer against the reference, over three turns with cut and
+  complete answers; a message that is too long, a full conversation (64-token
+  context), end of input.
+
+| Three-turn chat | First new token at 131 MHz | Simulated in |
+|---|---:|---:|
+| First message | 208 ms | 55 s |
+| Second | 122 ms | 43 s |
+| Third | 100 ms | 23 s |

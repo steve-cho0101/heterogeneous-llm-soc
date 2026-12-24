@@ -9,7 +9,7 @@
 #define LLM_MAGIC 0x324D4C4Cu   // "LLM2"
 #define A64(n)    (((n) + 63u) & ~63u)   // matrix rows are padded to this (bytes)
 
-// Header: 32 words at the start of the image. Offsets are from the image base.
+// Header: 48 words at the start of the image. Offsets are from the image base.
 typedef struct {
     uint32_t magic;
     uint32_t dim, hidden, n_layers, n_heads, vocab, seq_len;
@@ -21,8 +21,16 @@ typedef struct {
     uint32_t exp2_lut, sig_lut;                 // uint32
     uint32_t layers;                            // n_layers x llm_layer_t
     uint32_t scratch, scratch_bytes;            // free area after the image
-    uint32_t flags;                             // LLM_ALL_LOGITS
+    uint32_t flags;                             // LLM_ALL_LOGITS, LLM_CHAT
+    uint32_t n_kv_heads;                        // K and V heads; n_heads / n_kv_heads heads share one
+    uint32_t ffn_blocks, w2b;                   // 2: W2's second half of columns, n_layers x llm_matrix_t
+    uint32_t stop;                              // bit t: generating token t ends the run
+    uint32_t turn;                              // LLM_CHAT: goes up when the host has written the next message
+    uint32_t reserved[11];
 } llm_header_t;
+
+#define LLM_CHAT       2u            // make chat (LLM_DEMO build): messages come one by one
+#define LLM_NEXT_TURN  0xFFFFFFFEu   // the mark that asks the host for one
 
 #define LLM_ALL_LOGITS 1u   // logits at every position; else none for prompt tokens before the last
 

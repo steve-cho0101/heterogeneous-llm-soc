@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check a model run against the Python reference and report cycles per token.
 
-    python3 scripts/llm_report.py <sim log> <console output> <expected> [tokenizer.bin]
+    python3 scripts/llm_report.py <sim log> <console output> <expected> [tokenizer.bin | tokenizer.json]
 
 The log has "MARK <pos> <cycle> <counter>=<n> ..." at the start of
 each position, "MARK <0x80000000 | pos> ..." where the logit hash (a check,
@@ -62,8 +62,9 @@ def main() -> None:
         print(f"    {'other':<11} {rest / n:>10.0f}  {100 * rest / total:5.1f}%")
     if len(sys.argv) == 5 and out.startswith("T "):
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-        from ref.tokenizer import Tokenizer
-        tok = Tokenizer(pathlib.Path(sys.argv[4]))
+        from ref.tokenizer import BpeTokenizer, Tokenizer
+        path = pathlib.Path(sys.argv[4])
+        tok = BpeTokenizer(path) if path.suffix == ".json" else Tokenizer(path)
         ids = [int(t) for t in out.split()[1].split(",")]
         print("text: " + b"".join(tok.decode(a, b) for a, b in zip(ids, ids[1:])).decode("utf-8", "replace"))
     sys.exit(0 if ok else 1)

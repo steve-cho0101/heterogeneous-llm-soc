@@ -11,6 +11,8 @@
 //   +IMAGE=<file>       binary loaded at IMAGE_BASE (the model image, ref/export.py)
 //   +CONSOLE=<file>     console bytes (MMIO CONSOLE) go here (default: stdout)
 //   +WAVE               dump waves to wave.vcd
+//   +CHAT               on MARK -2, read the next message from stdin into the model
+//                       image (make chat): "<n_prompt> <steps> <at> <tokens at..n_prompt-1>"
 //
 // A store to the MMIO MARK register prints "MARK <value> <cycle> <counters>"
 // (unit busy, idle and NPU read beats so far); the end prints VPU busy
@@ -29,7 +31,8 @@ module soc_tb
   parameter int MSHRS    = DCACHE_MSHRS,
   parameter int WIDTH    = 2,
   parameter int MMIO_LAT = 2,
-  parameter int MEM_QUEUE = 64
+  parameter int MEM_QUEUE = 64,
+  parameter int MEM_MB   = 64
 );
 
   logic          clk;
@@ -66,7 +69,7 @@ module soc_tb
     .mark_value    (mark_value)
   );
 
-  axi_mem #(.LATENCY(MEM_LAT), .JITTER(JITTER), .WR_DELAY(WR_DELAY), .QUEUE(MEM_QUEUE)) u_mem (
+  axi_mem #(.LATENCY(MEM_LAT), .JITTER(JITTER), .WR_DELAY(WR_DELAY), .QUEUE(MEM_QUEUE), .MEM_MB(MEM_MB)) u_mem (
     .clk  (clk),
     .rst  (rst),
     .req  (axi_req),
@@ -111,6 +114,25 @@ module soc_tb
     $display("loaded %s: %0d bytes at %h", file, n, IMAGE_BASE);
   endtask
 
+  // The host's side of make chat (sw/llm/llm.h, header words 7, 8, 9, 36). The
+  // simulation stands still until the line is there. End of file ends the chat.
+  int chat_fd = 0;
+  int turns = 0;
+
+  task automatic next_turn();
+    int n, steps, at, tok, prompt;
+    prompt = int'(32'(u_mem.read_beat(IMAGE_BASE) >> (32 * 9)));
+    if ($fscanf(chat_fd, "%d %d %d", n, steps, at) != 3) n = 0;
+    for (int i = at; i < n; i++) begin
+      if ($fscanf(chat_fd, "%d", tok) != 1) $fatal(1, "chat: %0d tokens expected", n - at);
+      u_mem.write_word(IMAGE_BASE + 32'(prompt + 4 * i), 32'(tok));
+    end
+    turns++;
+    u_mem.write_word(IMAGE_BASE + 4 * 7, 32'(n));
+    u_mem.write_word(IMAGE_BASE + 4 * 8, 32'(steps));
+    u_mem.write_word(IMAGE_BASE + 4 * 36, 32'(turns));
+  endtask
+
   initial begin
     rst = 1'b1;
     cycles = 0;  retired = 0;  ended = 1'b0;  end_cycles = 0;  npu_busy = 0;  vpu_busy = 0;
@@ -137,6 +159,10 @@ module soc_tb
       console_fd = $fopen(console_file, "w");
       if (console_fd == 0) $fatal(1, "cannot open %s", console_file);
     end
+    if ($test$plusargs("CHAT")) begin
+      chat_fd = $fopen("/dev/stdin", "r");
+      if (chat_fd == 0) $fatal(1, "cannot open stdin");
+    end
     repeat (3) @(posedge clk);
     rst <= 1'b0;
   end
@@ -149,6 +175,7 @@ module soc_tb
     if (!rst && mark_valid)
       $display("MARK %0d %0d npu_busy=%0d vpu_busy=%0d both_busy=%0d idle=%0d npu_beats=%0d",
                $signed(mark_value), cycles, npu_busy, vpu_busy, both_busy, idle, npu_beats);
+    if (!rst && mark_valid && mark_value == 32'hFFFF_FFFE && chat_fd != 0) next_turn();
     if (!rst && dut.u_npu.busy) npu_busy <= npu_busy + 1;
     if (!rst && dut.u_vpu.busy) vpu_busy <= vpu_busy + 1;
     if (!rst && dut.u_npu.busy && dut.u_vpu.busy) both_busy <= both_busy + 1;

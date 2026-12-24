@@ -9,7 +9,7 @@ stories15M (6 layers, dim 288, vocab 32000) in cycle-accurate simulation
 (Verilator), bit-exact against a Python reference of the same fixed-point
 model.
 
-**315K cycles per generated token, 309x the core alone**, with the NPU streaming
+**315K cycles per generated token, 308x the core alone**, with the NPU streaming
 weights for 89% of that time; about 416 tokens per second at the core's
 131 MHz in 45 nm (OpenROAD), for an estimated 136x less on-chip energy.
 
@@ -61,7 +61,7 @@ hash (a check, not the model). From `make results` ([docs/results.md](docs/resul
 
 | Model | CPU only | CPU + NPU | CPU + NPU + VPU | Speedup |
 |---|---:|---:|---:|---:|
-| stories15M | 97.0M | 3.95M | **315K** | 309x |
+| stories15M | 97.0M | 3.95M | **315K** | 308x |
 | small (random, 2 layers) | 1.19M | 336K | 13.5K | 89x |
 
 Where a stories15M token goes (CPU + NPU + VPU):
@@ -80,6 +80,23 @@ Where a stories15M token goes (CPU + NPU + VPU):
   head while the VPU does the last one's softmax. The rest of a token is mostly
   a serial chain. Of the 54K above the floor, 32K is the VPU alone and 20K is
   the NPU's own overhead (x, scales, KV cache, pipeline fill).
+
+### A chat model on the same RTL
+
+SmolLM2-135M-Instruct (30 layers, dim 576, 9x the weights) runs with no RTL change,
+bit-exact against the reference:
+
+```
+What is the capital of France?  ->  The capital of France is Paris.
+```
+
+2.45M cycles per generated token: about 53 tokens per second at 131 MHz, and
+208 ms from the question to the first new token
+([design log](docs/design-log.md), steps 19 and 20).
+
+`make chat` holds a conversation with it: one simulation, earlier messages stay in
+the SoC's KV cache, and every answer is checked against the reference. Simulated,
+a short answer takes about 45 s. The context is 512 tokens.
 
 ### Prompt (prefill)
 
@@ -109,7 +126,7 @@ as SRAMs, and paths through them are not timed.
 | VPU | 0.653 mm² + SRAMs | 132 MHz | synthesis at full size, clock gated; about 0.8 mm² with its SRAMs (estimate). Without gates: 0.693 mm², 126 MHz |
 
 - One clock, set by the core: **about 416 tokens per second** (131 MHz /
-  314.5K cycles).
+  314.6K cycles).
 - The VPU was first at 66 MHz: its multipliers are shared, so timing sees
   every op's worst chain at once (two or three products per cycle for
   NORM and SiLU). Registering every product brought it to 137 MHz with short
@@ -130,7 +147,7 @@ are counted, and OpenROAD turns them into power ([docs/power.md](docs/power.md),
 | ... with DRAM (10 to 20 pJ/bit) | 52.7 to 54.0 mJ | 1.8 to 3.3 mJ | 29x to 17x less |
 | Average power on chip | 69 mW | 157 mW | |
 
-- The units draw more power but finish 309x sooner. DRAM, about the same in
+- The units draw more power but finish 308x sooner. DRAM, about the same in
   both, is now the larger part.
 - **Clock gating halved it** (0.73 -> 0.38 mJ on chip, same cycles). The first
   measurement showed an idle NPU using 77% of its busy power; synthesis now turns
@@ -219,6 +236,7 @@ git clone --recursive https://github.com/steve-cho0101/heterogeneous-llm-soc
 make models                     # download stories15M and its tokenizer (not committed)
 
 make demo                       # type a prompt, watch it write (STEPS=60 tokens, at most 256)
+make chat-model chat            # download SmolLM2-135M, chat with it (LIMIT=60 tokens per answer)
 make llm-sim LLM_VPU=1 LLM_MODEL=stories15M MAX_CYCLES=20000000   # NPU + VPU, ~3 min
 make llm-sim LLM_NPU=1 LLM_MODEL=stories15M MAX_CYCLES=60000000   # NPU only
 make llm-sim LLM_MODEL=stories15M LLM_STEPS=2 MAX_CYCLES=600000000   # CPU only
@@ -237,7 +255,8 @@ make lint
 make ref-test                   # reference: op tests, golden tokens
 make ref-float-check            # float reference vs llama2.c run.c
 make ref-compare                # fixed point vs float
-make chat-model ref-chat        # chat with SmolLM2-135M in the fixed-point reference (not on the RTL yet)
+make ref-chat                   # the same chat in the fixed-point reference, no RTL
+make llm-sim LLM_VPU=1 LLM_MODEL=smollm2 LLM_PROMPT="What is the capital of France?" MAX_CYCLES=1000000000   # ... on the RTL, ~2 min
 make llm-host                   # the C model natively, vs the reference
 ```
 

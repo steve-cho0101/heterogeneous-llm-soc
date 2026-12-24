@@ -23,11 +23,13 @@
 #
 #   make llm-host             the model program (sw/llm) natively, vs the reference
 #   make llm-sim              ... on the SoC in simulation: output vs the reference,
-#                             cycles per token (LLM_MODEL=small|stories15M,
+#                             cycles per token (LLM_MODEL=small|stories15M|smollm2,
 #                             LLM_STEPS=8, LLM_PROMPT=<text or ids>; LLM_BENCH=1: a
 #                             64-token prompt; LLM_ALL=1: logits at prompt positions too)
 #   make demo                 type a prompt, watch the simulated SoC write the story
 #                             (STEPS=60 tokens with the prompt, at most 256; PROMPT="...")
+#   make chat                 chat with SmolLM2-135M on the simulated SoC (make chat-model first;
+#                             LIMIT=60 tokens per answer; PROMPT="..." asks once)
 #   make results              cycles per token, three configurations, both models
 #                             (docs/results.md)
 #   make synth                Yosys: cells, SRAM bits and longest path per block
@@ -40,6 +42,7 @@
 # (SEED= picks them), plus WR_DELAY for writes. Core: PRED=0/1/2, ICACHE=/DCACHE= bytes, MSHRS=, WIDTH=1/2.
 # MMIO_LAT=: cycles an MMIO read takes before it samples its register.
 # MEM_QUEUE=: requests of each kind the memory holds (reads in flight).
+# MEM_MB=: how much it can hold (a power of two).
 
 TEST        ?= smoke
 N           ?= 20
@@ -57,6 +60,7 @@ MSHRS       ?= 4
 WIDTH       ?= 2
 MMIO_LAT    ?= 2
 MEM_QUEUE   ?= 64
+MEM_MB      ?= $(if $(filter smollm2,$(LLM_MODEL)),256,64)
 TRACE       ?= 1
 
 RISCV_PREFIX ?= riscv64-unknown-elf-
@@ -85,7 +89,7 @@ CFLAGS := -march=rv32im_zicsr -mabi=ilp32 -O2 -nostdlib -nostartfiles -ffreestan
           -mno-relax -T $(CORE)/sw/common/link.ld
 
 .PHONY: all lint sw sim iss check test random urandom models chat-model ref-chat ref-test ref-float-check ref-compare \
-        soc-test llm-host llm-sim llm-prep demo results synth power clean
+        soc-test llm-host llm-sim llm-prep demo chat results synth power clean
 .SECONDARY:
 
 all: lint
@@ -100,7 +104,7 @@ lint:
 # rebuilds after any edit (make 3.81 on macOS compares whole seconds, so an
 # edit in the same second as a build would otherwise be missed)
 RTL_HASH := $(shell cat $(RTL) $(TB) | shasum | cut -c1-10)
-SIM_DIR  := $(BUILD)/sim/lat$(MEM_LATENCY)_j$(JITTER)_wd$(WR_DELAY)_p$(PRED)_c$(ICACHE)_$(DCACHE)_m$(MSHRS)_w$(WIDTH)_io$(MMIO_LAT)_q$(MEM_QUEUE)_$(RTL_HASH)
+SIM_DIR  := $(BUILD)/sim/lat$(MEM_LATENCY)_j$(JITTER)_wd$(WR_DELAY)_p$(PRED)_c$(ICACHE)_$(DCACHE)_m$(MSHRS)_w$(WIDTH)_io$(MMIO_LAT)_q$(MEM_QUEUE)$(if $(filter-out 64,$(MEM_MB)),_mb$(MEM_MB))_$(RTL_HASH)
 SIM_BIN  := $(SIM_DIR)/Vsoc_tb
 
 # Rebuilt from an empty folder: Verilator's incremental rebuild of a --binary
@@ -110,7 +114,7 @@ $(SIM_BIN): $(RTL) $(TB)
 	@mkdir -p $(BUILD)/sim
 	$(VERILATOR) --binary $(VERILATOR_FLAGS) -Wno-BLKSEQ --trace-vcd --top-module soc_tb \
 	  -GMEM_LAT=$(MEM_LATENCY) -GJITTER=$(JITTER) -GWR_DELAY=$(WR_DELAY) -GPRED=$(PRED) -GIC_BYTES=$(ICACHE) \
-	  -GDC_BYTES=$(DCACHE) -GMSHRS=$(MSHRS) -GWIDTH=$(WIDTH) -GMMIO_LAT=$(MMIO_LAT) -GMEM_QUEUE=$(MEM_QUEUE) \
+	  -GDC_BYTES=$(DCACHE) -GMSHRS=$(MSHRS) -GWIDTH=$(WIDTH) -GMMIO_LAT=$(MMIO_LAT) -GMEM_QUEUE=$(MEM_QUEUE) -GMEM_MB=$(MEM_MB) \
 	  --Mdir $(SIM_DIR) -o Vsoc_tb $(RTL) $(TB)
 
 sim: $(SIM_BIN) $(BUILD)/sw/$(TEST).hex
@@ -246,14 +250,18 @@ LLM_BENCH  ?= 0
 # 64 prompt tokens: 63 prefill positions, then 8 with logits
 ifeq ($(LLM_BENCH),1)
 LLM_STEPS  ?= 71
-ifeq ($(LLM_MODEL),small)
+ifneq ($(filter small small_chat,$(LLM_MODEL)),)
 LLM_PROMPT ?= $(shell echo 1 $$(seq 3 65) | tr ' ' ',')
 else
 LLM_PROMPT ?= Once upon a time there was a little girl named Lily. She loved to play outside in the park with her dog Max. One sunny day they found a big red ball under a tree. Lily threw the ball and Max ran to get it. They played all day and then they went home to eat
 endif
 endif
+ifeq ($(LLM_MODEL),smollm2)
+LLM_PROMPT ?= What is the capital of France?
+LLM_STEPS  ?= 45
+endif
 LLM_STEPS  ?= 8
-ifeq ($(LLM_MODEL),small)
+ifneq ($(filter small small_chat,$(LLM_MODEL)),)
 LLM_PROMPT ?= 1,483,321,351
 else
 LLM_PROMPT ?= Once upon a time
@@ -272,7 +280,7 @@ LLM_HDR    := sw/llm/llm.h sw/llm/ops.h
 $(LLM_IMG): ref/*.py
 	@mkdir -p $(dir $@)
 	$(PYTHON) -m ref.export --model $(LLM_MODEL) --steps $(LLM_STEPS) -o $@ \
-	  $(if $(filter small,$(LLM_MODEL)),--prompt-tokens "$(LLM_PROMPT)",--prompt "$(LLM_PROMPT)") \
+	  $(if $(filter small small_chat,$(LLM_MODEL)),--prompt-tokens "$(LLM_PROMPT)",--prompt "$(LLM_PROMPT)") \
 	  $(if $(filter 1,$(LLM_ALL)),--all-logits)
 
 $(BUILD)/llm/host: sw/llm/host.c $(LLM_SRC) $(LLM_HDR)
@@ -291,7 +299,7 @@ $(BUILD)/sw/llm_vpu.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) sw/common/soc.h
 # ... without the logit hash (make demo)
 $(BUILD)/sw/llm_demo.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) sw/common/soc.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common -DLLM_NPU -DLLM_VPU -DLLM_NO_HASH $(CORE)/sw/common/crt0.S sw/llm/main_soc.c $(LLM_SRC) -lgcc -o $@
+	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common -DLLM_NPU -DLLM_VPU -DLLM_DEMO $(CORE)/sw/common/crt0.S sw/llm/main_soc.c $(LLM_SRC) -lgcc -o $@
 
 # Matvecs on the NPU; _prof: cycles per kind of work (LLM_PROF=1)
 $(BUILD)/sw/llm_npu_prof.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) sw/common/soc.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
@@ -307,11 +315,44 @@ llm-host: $(BUILD)/llm/host $(LLM_IMG)
 	@cmp -s $(BUILD)/llm/$(LLM_NAME).host.out $(LLM_IMG:.img=.expected) && echo "host output matches the reference" \
 	  || (echo "MISMATCH"; diff $(BUILD)/llm/$(LLM_NAME).host.out $(LLM_IMG:.img=.expected); exit 1)
 
+# A faster simulator for make demo and make chat: no waves, and compiled twice,
+# the second time with a profile of the first (clang; without it, once)
+FAST_DIR  := $(BUILD)/sim/fast_$(RTL_HASH)
+FAST_BIN  := $(FAST_DIR)/Vsoc_tb
+PROFDATA  := $(shell xcrun -f llvm-profdata 2>/dev/null || command -v llvm-profdata)
+TRAIN_IMG := $(BUILD)/llm/small_chat_train.img
+FAST_SIM   = $(VERILATOR) --binary $(VERILATOR_FLAGS) -Wno-BLKSEQ -O3 --top-module soc_tb -GMEM_MB=256 \
+  -MAKEFLAGS OPT_FAST=-O2 --Mdir $(1) -o Vsoc_tb $(2) $(RTL) $(TB) > $(1).log 2>&1 || (tail -20 $(1).log; exit 1)
+
+$(TRAIN_IMG): ref/*.py
+	@mkdir -p $(dir $@)
+	@$(PYTHON) -m ref.export --model small_chat --steps 40 -o $@ \
+	  --prompt-tokens $(shell echo 1 $$(seq 3 34) | tr ' ' ',') > /dev/null
+
+$(FAST_BIN): $(RTL) $(TB) | $(BUILD)/sw/llm_demo.hex $(TRAIN_IMG)
+	@echo "building the fast simulator (about half a minute)"
+	@rm -rf $(FAST_DIR) $(FAST_DIR)_gen
+	@mkdir -p $(BUILD)/sim
+ifneq ($(PROFDATA),)
+	@$(call FAST_SIM,$(FAST_DIR)_gen,-CFLAGS -fprofile-instr-generate -LDFLAGS -fprofile-instr-generate)
+	@LLVM_PROFILE_FILE=$(FAST_DIR)_gen/raw $(FAST_DIR)_gen/Vsoc_tb +HEX=$(BUILD)/sw/llm_demo.hex +IMAGE=$(TRAIN_IMG) \
+	  +MAX_CYCLES=100000000 > /dev/null
+	@$(PROFDATA) merge -o $(FAST_DIR)_gen/prof $(FAST_DIR)_gen/raw
+	@$(call FAST_SIM,$(FAST_DIR),-CFLAGS "-fprofile-instr-use=$(CURDIR)/$(FAST_DIR)_gen/prof -Wno-profile-instr-unprofiled")
+else
+	@$(call FAST_SIM,$(FAST_DIR),)
+endif
+
 # Type a prompt, watch the simulated SoC write (PROMPT="..." runs one and exits)
 STEPS ?= 60
 export PROMPT
-demo: $(SIM_BIN) $(BUILD)/sw/llm_demo.hex
-	@$(PYTHON) scripts/demo.py $(SIM_BIN) $(BUILD)/sw/llm_demo.hex $(STEPS)
+demo: $(FAST_BIN) $(BUILD)/sw/llm_demo.hex
+	@$(PYTHON) scripts/demo.py $(FAST_BIN) $(BUILD)/sw/llm_demo.hex $(STEPS)
+
+# Chat with SmolLM2-135M-Instruct on the simulated SoC (LIMIT: tokens per answer)
+LIMIT ?= 60
+chat: $(FAST_BIN) $(BUILD)/sw/llm_demo.hex
+	@$(PYTHON) scripts/chat.py $(FAST_BIN) $(BUILD)/sw/llm_demo.hex $(LIMIT)
 
 llm-prep: $(SIM_BIN) $(BUILD)/sw/$(LLM_ELF).hex $(LLM_IMG)
 
@@ -329,7 +370,7 @@ llm-sim: $(SIM_BIN) $(BUILD)/sw/$(LLM_ELF).hex $(LLM_IMG)
 	  +MAX_CYCLES=$(MAX_CYCLES) +SEED=$(SEED) > $(BUILD)/llm/$(LLM_RUN).log || (tail -5 $(BUILD)/llm/$(LLM_RUN).log; exit 1)
 	@grep -E "^cycles=" $(BUILD)/llm/$(LLM_RUN).log
 	$(PYTHON) scripts/llm_report.py $(BUILD)/llm/$(LLM_RUN).log $(BUILD)/llm/$(LLM_RUN).soc.out $(LLM_IMG:.img=.expected) \
-	  $(if $(filter small,$(LLM_MODEL)),,models/tokenizer.bin)
+	  $(if $(filter small small_chat,$(LLM_MODEL)),,$(if $(filter smollm2,$(LLM_MODEL)),models/smollm2/tokenizer.json,models/tokenizer.bin))
 
 clean:
 	rm -rf $(BUILD) wave.vcd
