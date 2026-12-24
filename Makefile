@@ -36,8 +36,6 @@
 #                             (scripts/synth.py; the VPU only with --only vpu)
 #   make power                energy per token (docs/power.md; needs Docker and the
 #                             netlists of scripts/orfs/run.sh)
-#   make f2-test              the AWS F2 wrapper (fpga/) in simulation, with mocks of AWS's parts
-#   make f2-sim               the model program through it (LLM_MODEL=, SOC_DIV=20.0, HALF=1)
 #   make clean
 #
 # Memory: MEM_LATENCY=30 cycles per access, plus 0..JITTER random cycles
@@ -91,7 +89,7 @@ CFLAGS := -march=rv32im_zicsr -mabi=ilp32 -O2 -nostdlib -nostartfiles -ffreestan
           -mno-relax -T $(CORE)/sw/common/link.ld
 
 .PHONY: all lint sw sim iss check test random urandom models chat-model ref-chat ref-test ref-float-check ref-compare \
-        soc-test llm-host llm-sim llm-prep demo chat f2-sim f2-bin f2-test results synth power clean
+        soc-test llm-host llm-sim llm-prep demo chat results synth power clean
 .SECONDARY:
 
 all: lint
@@ -366,43 +364,6 @@ synth:
 
 power:
 	$(PYTHON) scripts/power/run.py
-
-# ---------------------------------------------------------------------------
-# FPGA (fpga/README.md): the AWS F2 wrapper and its host program, simulated
-# with a mock of AWS's shell, DDR controller and clocks. SOC_DIV: the SoC's
-# clock is 1000 MHz / SOC_DIV; HALF=1 runs at half of it.
-# ---------------------------------------------------------------------------
-SOC_DIV   ?= 20.0
-F2_KIT    := $(BUILD)/aws-fpga/hdk/common/shell_stable/design/interfaces
-F2_RTL    := $(RTL) fpga/rtl/f2_pkg.sv $(filter-out %/f2_pkg.sv,$(wildcard fpga/rtl/*.sv))
-F2_SRC    := $(F2_RTL) $(wildcard fpga/rtl/*.vh fpga/sim/* fpga/host/*.[ch])
-F2_DIR    := $(BUILD)/sim/f2_$(SOC_DIV)$(if $(WAVE),_wave)_$(shell cat $(F2_SRC) | shasum | cut -c1-10)
-F2_BIN    := $(F2_DIR)/f2_sim
-F2_VFLAGS := $(VERILATOR_FLAGS) --timescale 1ns/1ps -Ifpga/rtl -I$(F2_KIT) -Wno-UNDRIVEN -Wno-PINMISSING -Wno-PINCONNECTEMPTY
-
-$(F2_KIT)/cl_ports.vh:
-	fpga/setup.sh $(BUILD)/aws-fpga
-
-$(F2_BIN): $(F2_SRC) sw/llm/llm.h | $(F2_KIT)/cl_ports.vh
-	@rm -rf $(F2_DIR)
-	@mkdir -p $(F2_DIR)
-	cc -std=gnu11 -O2 -Wall -Wextra -Ifpga/host -Isw/llm -c fpga/host/soc_host.c -o $(F2_DIR)/soc_host.o
-	$(VERILATOR) --cc --exe --build $(F2_VFLAGS) -Wno-BLKSEQ -Wno-DECLFILENAME -Wno-PROCASSINIT -O3 -MAKEFLAGS OPT_FAST=-O2 $(if $(WAVE),--trace-vcd) --top-module f2_tb \
-	  -GSOC_DIV=$(SOC_DIV) -CFLAGS -I$(CURDIR)/fpga/host --Mdir $(F2_DIR) -o f2_sim \
-	  $(F2_RTL) fpga/sim/mocks.sv fpga/sim/f2_tb.sv fpga/sim/f2_sim.cpp $(CURDIR)/$(F2_DIR)/soc_host.o > $(F2_DIR).log 2>&1 \
-	  || (grep -E "%|error" $(F2_DIR).log | head -30; exit 1)
-
-f2-bin: $(F2_BIN)
-	@echo $(F2_BIN)
-
-# Clock ratios, slow DDR, the SoC's tests (fpga/sim/test.py, ~1 min)
-f2-test:
-	$(PYTHON) fpga/sim/test.py
-
-# The model program through the wrapper, checked as in llm-sim
-f2-sim: $(F2_BIN) $(BUILD)/sw/llm_vpu.hex $(LLM_IMG)
-	$(if $(WAVE),F2_SIM=+WAVE) $(F2_BIN) -m -v $(if $(HALF),-2) -c $(BUILD)/llm/$(LLM_NAME).f2.out $(BUILD)/sw/llm_vpu.hex $(LLM_IMG) > $(BUILD)/llm/$(LLM_NAME).f2.log
-	$(PYTHON) scripts/llm_report.py $(BUILD)/llm/$(LLM_NAME).f2.log $(BUILD)/llm/$(LLM_NAME).f2.out $(LLM_IMG:.img=.expected)
 
 llm-sim: $(SIM_BIN) $(BUILD)/sw/$(LLM_ELF).hex $(LLM_IMG)
 	$(SIM_BIN) +HEX=$(BUILD)/sw/$(LLM_ELF).hex +IMAGE=$(LLM_IMG) +CONSOLE=$(BUILD)/llm/$(LLM_RUN).soc.out \

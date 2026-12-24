@@ -7,7 +7,7 @@ Decisions as they were made: problem, options, choice, result.
 ### Bus shape
 
 - **Problem**: the core and caches speak their own request/response ports;
-  the F2 DDR port and later the NPU/VPU DMAs are AXI4.
+  a DDR port and later the NPU/VPU DMAs are AXI4.
 - **Choice**: one AXI type for every port, 512-bit data (the DDR port's
   width), single-beat transfers, AW and W accepted together. Narrow transfers
   use their address's byte lanes, as AXI requires. Bursts come with the NPU
@@ -247,8 +247,8 @@ Decisions as they were made: problem, options, choice, result.
   every other cycle. `axi_mem` held 16 reads, and at latency 30 that caps a
   master at 16/30 beats per cycle.
 - **Choice**: `MEM_QUEUE` knob, default 64 (a pipelined DDR path). 288x288:
-  53 MACs per cycle (57.6 is the limit with padded rows). Whether F2's DDR
-  keeps that many reads in flight is unknown.
+  53 MACs per cycle (57.6 is the limit with padded rows). Whether a real DDR
+  controller keeps that many reads in flight is unknown.
 
 ### Tests
 
@@ -398,8 +398,7 @@ Decisions as they were made: problem, options, choice, result.
 
 - The README is the write-up: design, results with the time breakdown, the
   ordering rules the out-of-order core needs, verification, what's not done.
-- Step 8 (F2) skipped for now: results stay in cycles. The spec keeps the
-  FPGA plan, marked not done.
+- Results stay in cycles. There is no step 8 (dropped).
 
 ## Step 10: core changes for the interface
 
@@ -877,37 +876,3 @@ Decisions as they were made: problem, options, choice, result.
 | First message | 208 ms | 55 s |
 | Second | 122 ms | 43 s |
 | Third | 100 ms | 23 s |
-
-## Step 21: the FPGA wrapper, in simulation
-
-- **Problem**: every Vivado build and F2 hour costs money, so what can be tested
-  without them should be. Budget: under $10.
-- **Built** (`fpga/`, [how to run it](../fpga/README.md)): the SoC between AWS's shell
-  and DDR controller, the host program, Vivado scripts. No change to the SoC's RTL
-  or its programs.
-
-| Question | Choice | Why |
-|---|---|---|
-| SoC clock | Own clock block, 1000 MHz / N, instead of `AWS_CLK_GEN` | Its settings are coarse: 15.6, 62.5, 75 MHz and up; 40 to 60 MHz is likely (estimate) |
-| Timing missed? | Half clock, switched at run time | A build that misses setup by less than half still runs |
-| Crossing | Async FIFOs of our own | Simulate in Verilator; AWS's converter is Xilinx IP |
-| Simulation | Verilator with mocks of the shell, DDR and clocks | Free; AWS's models need XSIM, VCS or Questa |
-| Output | FIFO of text and marks with their cycle | The host can be late without disturbing the count |
-
-- **Found: DDR must be cleared first.** The controller has ECC: a write of less than 64
-  bytes reads the line first, and memory never written fails that check. The host
-  writes 8 bytes at a time, so a hardware engine writes whole lines before each run.
-
-| Checked in simulation | |
-|---|---|
-| `make f2-test` | 108 of 108: FIFOs at 8 clock pairs, the SoC's tests, two small models at 5 clock ratios, slow and stalling DDR, 50 stops mid-run (48 with memory traffic in flight) |
-| stories15M at 50 MHz | Matches; 307K cycles per token, about 163 tokens/s |
-| SmolLM2, two-turn chat through `soc_host` | Matches |
-| Planted bugs | 10 of 11 caught. The other (not waiting for DDR calibration) is harmless: the host waits too |
-| Host program | Builds against AWS's real SDK |
-| Vivado script | Runs in Tcl with Vivado's commands stubbed; the sources also elaborate in slang |
-
-- 307K is below step 20's 314.6K because the mocked memory's delay is not the 30
-  cycles of the usual testbench. It says nothing about real DDR.
-- **Not known until Vivado and the F2**: whether it fits, the clock, DDR bandwidth.
-- **Next**: synthesis only (about $1), then decide.

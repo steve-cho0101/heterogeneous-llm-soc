@@ -1,5 +1,5 @@
 // axi_mem.sv
-// Memory behind the AXI port, for simulation (DDR on F2). Behavioral: not for
+// Memory behind the AXI port, for simulation (DDR on a real chip). Behavioral: not for
 // synthesis. Any 32-bit address is memory and reads 0 until written: 4 KiB pages
 // are taken from a pool of MEM_MB on the first write.
 //

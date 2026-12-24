@@ -47,7 +47,7 @@ def main() -> None:
         print(f"{name}: {n} positions, {sum(b[1] - a[1] for a, b in sp) / n:.0f} cycles per token")
         for k, what in (("npu_busy", "NPU busy"), ("vpu_busy", "VPU busy"), ("both_busy", "both busy"),
                         ("idle", "both idle"), ("npu_beats", "NPU read beats")):
-            v = sum(b[2].get(k, 0) - a[2].get(k, 0) for a, b in sp) / n       # (none on the FPGA)
+            v = sum(b[2][k] - a[2][k] for a, b in sp) / n
             if v:
                 print(f"  {name} {what} {v:.0f}")
     if phases[0][1] and phases[1][1]:        # the prompt, up to its first new token's logits

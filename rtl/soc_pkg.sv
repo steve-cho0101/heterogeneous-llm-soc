@@ -3,7 +3,7 @@
 // copy engine, NPU and VPU) and memory.
 //
 // Simplifications, true of every master and slave in this SoC:
-//   - one AXI type for all ports, 512-bit data (the F2 DDR port's width)
+//   - one AXI type for all ports, 512-bit data (a DDR port's width)
 //   - masters put their own id in the low MID_W bits; the arbiter puts the
 //     master's index above them
 //   - single-beat transfers (len = 0); a narrow transfer uses the byte

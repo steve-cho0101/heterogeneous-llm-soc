@@ -31,10 +31,7 @@ class SimChat:
         self.unfed = []                 # an answer's last token, if the limit cut it
         r, w = os.pipe()
         self.stdin = os.fdopen(w, "w")
-        cmd = [sim, f"+HEX={hexf}", f"+IMAGE={IMAGE}", "+CHAT", "+MAX_CYCLES=100000000000"]
-        if "Vsoc_tb" not in sim:        # the FPGA's host program (fpga/host), real or simulated
-            cmd = [sim, hexf, str(IMAGE)]
-        self.lines = sim_lines(cmd, stdin=r)
+        self.lines = sim_lines([sim, f"+HEX={hexf}", f"+IMAGE={IMAGE}", "+CHAT", "+MAX_CYCLES=100000000000"], stdin=r)
         self.log = []
         self.marks = self._until_asked(lambda toks, pos: None)[1]
         os.close(r)

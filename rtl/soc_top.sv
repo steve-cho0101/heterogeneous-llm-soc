@@ -4,7 +4,7 @@
 //   core --dmem--> dcache --> line_axi ------------------------------+
 //   core --umem--> word_axi --> uc_demux --> mem --------------------+--> axi_arbiter --> AXI port
 //                                            |   \--> error (0)      |     (memory: tb/axi_mem.sv
-//                                            \--> mmio               |      in simulation, DDR on F2)
+//                                            \--> mmio               |      in simulation)
 //                                                  |  units' registers
 //                                                  +--> copy_engine --+   (DMA: a master)
 //                                                  +--> npu ----------+   (with its own DMA)

@@ -3,8 +3,7 @@
 A heterogeneous SoC: the 2-wide out-of-order RISC-V core (in `core/`, a git
 submodule) runs the program, an NPU does the matrix multiplies, and a VPU
 does the element-wise math, together running a small LLM. Built and verified
-in simulation; the AWS F2 wrapper is written and simulated, not yet run on
-an FPGA (steps 8 and 21).
+in simulation.
 
 ## Goals
 
@@ -14,18 +13,12 @@ an FPGA (steps 8 and 21).
 - Change the core only where the interface needs it (step 10): an uncached
   port, MMIO loads only at the ROB head, a FENCE that waits for write
   acknowledgements
-- Run once on AWS F2 and record tokens per second (not done: step 8)
 
-Not goals: training, floating point, batch serving, an OS, a long FPGA
-campaign (F2 time is paid by the hour).
+Not goals: training, floating point, batch serving, an OS.
 
 ## System
 
 ![Block diagram of the SoC](soc-diagram.svg)
-
-On the FPGA the host (the F2 instance's CPU) loads the program, weights and
-prompt into memory over PCIe, releases the core from reset, and reads the
-generated text back.
 
 ## The model
 
@@ -128,7 +121,7 @@ one prompt token each.
 
 Generating a token multiplies each matrix by one vector, so each weight
 byte is used once: one byte per MAC. The memory port is 64 B per cycle (the
-F2 DDR port's width), so a matvec runs at most 64 MACs per cycle whatever
+DDR port's width), so a matvec runs at most 64 MACs per cycle whatever
 the array size: one bank. A stories15M token is 261K weight beats (the
 NPU is busy 281K cycles).
 
@@ -289,37 +282,13 @@ safe by its design, plus three things the core does for it (step 10):
 
 The core comes from the submodule, with the step 10 changes:
 
-- `PRED=1` (bimodal) on the FPGA: TAGE is 40% of the core's cells, and the
-  CPU's code here is simple loops. TAGE stays available for simulation.
+- `PRED=2` (TAGE) by default. It is 40% of the core's cells, and the CPU's code
+  here is simple loops: `PRED=1` (bimodal) is the smaller option.
 - `WIDTH=2`.
 - The I-cache and D-cache from the core repo. The core sends addresses
   below 64 KiB to the D-cache and the rest to its uncached port.
 - Bridges turn the core's request/response ports into AXI. Data reads carry
   ids and may return out of order, as the LSQ already allows.
-
-## FPGA (AWS F2)
-
-Wrapper, host program and build scripts are in `fpga/` ([how to run
-them](../fpga/README.md)), tested in Verilator (step 21). Not yet built in
-Vivado or run. Results are in cycles.
-
-- **Device**: AMD Virtex UltraScale+ VU47P, with 64 GiB DDR4 and 16 GiB HBM
-  per FPGA.
-- **Memory**: DDR4 through the shell's `sh_ddr` (512-bit AXI4). No HBM: its
-  AXI3 ports run at 450 MHz, and AWS recommends VCS or Questa to simulate it
-  (XSIM has HBM bugs).
-- **Clocks**: every shell interface is on `clk_main_a0` (250 MHz), which the
-  core will not reach. The whole SoC runs on one slower clock from its own
-  clock block (`soc_clk.sv`: 1000 MHz / `SOC_DIV`, 50 MHz by default, or half
-  of it at run time). One clock crossing (async FIFOs) at the SoC's boundary,
-  none inside.
-- **Host**: `soc_host` clears DDR in hardware (whole lines: its ECC needs
-  them), loads program, weights and prompt over PCIe (BAR4), releases reset
-  through registers (BAR0), and reads text and cycle marks from a FIFO.
-- **Flow**: all of it is simulated in Verilator with mocks of the shell, the
-  DDR controller and the clock block, not with AWS's own models (they need
-  XSIM, VCS or Questa). Vivado builds run on a cheaper EC2 instance with the
-  FPGA Developer AMI; F2 hours are only for the run.
 
 ## Verification
 
@@ -341,9 +310,6 @@ As built:
    slow writes, a 1-wide core, slow MMIO.
 5. **The core's own tests** and random programs through the SoC, commit
    trace against the ISS.
-6. **FPGA wrapper**: `make f2-test`: the SoC's tests and small models at five
-   clock ratios with slow and stalling DDR, and stops mid-run. AWS's
-   parts are mocks. On hardware: not done.
 
 ## Build steps
 
@@ -363,8 +329,7 @@ As built:
 7. Full system in simulation: small model bit-exact, then stories15M; cycles
    per token for the three configurations (done: `make results`,
    `docs/results.md`)
-8. AWS F2: shell wrapper and host program (done in simulation, step 21);
-   Vivado build on a non-F2 instance, run, tokens per second (not done)
+8. (dropped)
 9. Results and write-up (done: README, `docs/results.md`)
 10. Core changes for the interface: uncached port, MMIO loads at the ROB
     head, FENCE; router and dependency tricks removed (done)
@@ -378,11 +343,6 @@ As built:
 
 ## Open questions
 
-For the FPGA (not run yet):
-
-- **SoC clock**: in 45 nm (step 12) the core and VPU both reach about
-  132 MHz before layout (full size), the NPU 275 MHz; the FPGA clock is unknown until
-  Vivado reports it.
 - **DDR bandwidth**: one beat per cycle needs about latency-many reads in
   flight. The memory model takes 64 (`MEM_QUEUE`); with 16 the NPU got half
-  the bandwidth (step 5). What the F2 DDR path sustains is unknown.
+  the bandwidth (step 5). What a real DDR controller sustains is unknown.
