@@ -24,6 +24,8 @@
 #                             cycles per token (LLM_MODEL=small|stories15M,
 #                             LLM_STEPS=8, LLM_PROMPT=<text or ids>; LLM_BENCH=1: a
 #                             64-token prompt; LLM_ALL=1: logits at prompt positions too)
+#   make demo                 type a prompt, watch the simulated SoC write the story
+#                             (STEPS=60 tokens with the prompt, at most 256; PROMPT="...")
 #   make results              cycles per token, three configurations, both models
 #                             (docs/results.md)
 #   make synth                Yosys: cells, SRAM bits and longest path per block
@@ -81,7 +83,7 @@ CFLAGS := -march=rv32im_zicsr -mabi=ilp32 -O2 -nostdlib -nostartfiles -ffreestan
           -mno-relax -T $(CORE)/sw/common/link.ld
 
 .PHONY: all lint sw sim iss check test random urandom models ref-test ref-float-check ref-compare \
-        soc-test llm-host llm-sim llm-prep results synth power clean
+        soc-test llm-host llm-sim llm-prep demo results synth power clean
 .SECONDARY:
 
 all: lint
@@ -277,6 +279,11 @@ $(BUILD)/sw/llm_vpu.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) sw/common/soc.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common -DLLM_NPU -DLLM_VPU $(CORE)/sw/common/crt0.S sw/llm/main_soc.c $(LLM_SRC) -lgcc -o $@
 
+# ... without the logit hash (make demo)
+$(BUILD)/sw/llm_demo.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) sw/common/soc.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common -DLLM_NPU -DLLM_VPU -DLLM_NO_HASH $(CORE)/sw/common/crt0.S sw/llm/main_soc.c $(LLM_SRC) -lgcc -o $@
+
 # Matvecs on the NPU; _prof: cycles per kind of work (LLM_PROF=1)
 $(BUILD)/sw/llm_npu_prof.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) sw/common/soc.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
 	@mkdir -p $(dir $@)
@@ -290,6 +297,12 @@ llm-host: $(BUILD)/llm/host $(LLM_IMG)
 	$(BUILD)/llm/host $(LLM_IMG) > $(BUILD)/llm/$(LLM_NAME).host.out
 	@cmp -s $(BUILD)/llm/$(LLM_NAME).host.out $(LLM_IMG:.img=.expected) && echo "host output matches the reference" \
 	  || (echo "MISMATCH"; diff $(BUILD)/llm/$(LLM_NAME).host.out $(LLM_IMG:.img=.expected); exit 1)
+
+# Type a prompt, watch the simulated SoC write (PROMPT="..." runs one and exits)
+STEPS ?= 60
+export PROMPT
+demo: $(SIM_BIN) $(BUILD)/sw/llm_demo.hex
+	@$(PYTHON) scripts/demo.py $(SIM_BIN) $(BUILD)/sw/llm_demo.hex $(STEPS)
 
 llm-prep: $(SIM_BIN) $(BUILD)/sw/$(LLM_ELF).hex $(LLM_IMG)
 

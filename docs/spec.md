@@ -198,7 +198,8 @@ alignment), makes one or more passes over them, and writes the result
 | 9 | `argmax` | x, n, y | index of the first largest value |
 
 Vector outputs are 64-byte aligned. With both units, each VPU command
-waits (wait field) for every NPU command issued before it and the reverse.
+waits (wait field) for every NPU command issued before it, except ones whose
+results it doesn't use (the next head's scores, step 18), and the reverse.
 Matvecs read their vector scale where the quantize wrote it, so the CPU
 waits only for the token (argmax).
 

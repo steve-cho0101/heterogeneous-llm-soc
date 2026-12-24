@@ -55,10 +55,12 @@ static uint32_t npu_n;                  // NPU commands issued
 
 #ifdef LLM_VPU
 // The units order themselves: each NPU command waits for every VPU command
-// issued before it, and each VPU command for every NPU command. Matvecs read
+// issued before it, and each VPU command for every NPU command but the last
+// npu_ahead, whose results it doesn't use: those may still run. Matvecs read
 // their vector scale where the VPU's quantize wrote it, so the CPU waits only
 // for the token.
 static uint32_t vpu_n;                  // VPU commands issued
+static uint32_t npu_ahead;
 typedef const int32_t *vs_t;            // vector scale: where it is
 
 // A layer's code must fit the 4 KiB direct-mapped I-cache, or the units wait for
@@ -81,7 +83,7 @@ NOINLINE static void mv(const int8_t *w, int ws, int rows, int cols, const int8_
 }
 
 NOINLINE static void vcmd(uint32_t op, const uint32_t *arg, uint32_t nargs) {
-    soc_cmd(UNIT_VPU, op, UNIT_NPU, npu_n, arg, nargs);
+    soc_cmd(UNIT_VPU, op, UNIT_NPU, npu_n - npu_ahead, arg, nargs);
     vpu_n++;
 }
 
@@ -119,6 +121,9 @@ NOINLINE static void matvec(const llm_matrix_t *mat, int rows, int cols, const i
 static uint32_t hash = 0x811C9DC5u;
 
 static void hash_logits(const int32_t *l, int n) {
+#ifdef LLM_NO_HASH                      // make demo: no check, 5x fewer cycles to simulate
+    n = 0;
+#endif
     for (int i = 0; i < n; i++) {
         uint32_t w = (uint32_t)l[i];
         for (int b = 0; b < 4; b++) hash = (hash ^ ((w >> (8 * b)) & 0xFF)) * 0x01000193u;
@@ -129,7 +134,7 @@ static void hash_logits(const int32_t *l, int n) {
 // Values the VPU writes: scales per token (m and e apart, as the NPU reads
 // them), and the token for the CPU
 static int32_t *x8m, *x8e;              // [NB]        x8's scale
-static int32_t *p8m, *p8e;              // [NB]        p8's
+static int32_t *p8m, *p8e;              // [2][NB]     p8's, per copy (HALF)
 static int32_t *qsm, *qse;              // [head][NB]  q's, per head
 static int32_t *best;
 
@@ -164,6 +169,10 @@ NOINLINE static void v2(uint32_t op, const int32_t *in0, const int32_t *in1, int
 // Token t's copy of an int32 vector
 #define V(p, t) ((p) + (t) * (VEC / 4))
 #define EACH(t) for (int t = 0; t < n; t++)
+// s and p8 have two copies, for even and odd heads, in the halves of a vector's
+// VEC bytes: MAX_SEQ words fit in one
+#define HALF (VEC / 2)
+_Static_assert(4 * MAX_SEQ <= HALF && HALF % 64 == 0, "two score vectors per VEC");
 
 // n tokens (at most NB) at positions pos, pos + 1, ... Each layer finishes for
 // all of them before the next: the K and V rows of the whole batch are in the
@@ -199,27 +208,36 @@ SMALL static void forward(const int32_t *token, int pos, int n) {
             const int32_t *cos = AT(const int32_t *, H->rope_cos) + pt * (hs / 2);
             const int32_t *sin = AT(const int32_t *, H->rope_sin) + pt * (hs / 2);
             for (int i = 0; i < 2; i++) {
+                npu_ahead = 2 - i;           // q needs only Wq done, k also Wk
                 int32_t *u = V(i ? k : q, t);
                 uint32_t a[] = {P(u), P(cos), P(sin), (uint32_t)dim, (uint32_t)hs, P(u)};
                 vcmd(VOP_ROPE, a, 6);
             }
             // Per head: K rows, V^T columns (strided bytes), q (its scales per head)
             vquant(V(k, t), dim, hs, Kl + pt * hsp, 1, seq * hsp, kml + pt, kel + pt, 4 * seq);
-            vquant(V(v, t), dim, hs, VTl + pt, seq, hs * seq, vml + pt, vel + pt, 4 * seq);
             vquant(V(q, t), dim, hs, q8 + t * VEC, 1, hsp, qsm + t, qse + t, 4 * NB);
+            npu_ahead = 0;
+            vquant(V(v, t), dim, hs, VTl + pt, seq, hs * seq, vml + pt, vel + pt, 4 * seq);
         }
 
         // Matvecs run to the batch's last position. Token t uses its first
         // pos + t + 1 scores; past those its p8 is zero (llm_run clears it,
         // and a slot's length only grows), so later tokens' V count nothing.
+        // The NPU scores head h + 1 while the VPU works on head h's scores.
         const int len = pos + n;
-        for (int h = 0; h < nh; h++) {
-            mv(Kl + h * seq * hsp, hsp, len, hs, q8 + h * hsp, kml + h * seq, kel + h * seq, 1,
-               qsm + h * NB, qse + h * NB, s);
+        for (int i = 0; i <= nh; i++) {
+            if (i < nh)
+                mv(Kl + i * seq * hsp, hsp, len, hs, q8 + i * hsp, kml + i * seq, kel + i * seq, 1,
+                   qsm + i * NB, qse + i * NB, s + (i & 1) * (HALF / 4));
+            const int h = i - 1;
+            if (h < 0) continue;
+            int32_t *sh = s + (h & 1) * (HALF / 4), *pm = p8m + (h & 1) * NB, *pe = p8e + (h & 1) * NB;
+            int8_t *ph = p8 + (h & 1) * HALF;
+            npu_ahead = i < nh;
             EACH(t) {
                 const int m = pos + t + 1;
                 {
-                    uint32_t a[] = {P(V(s, t)), (uint32_t)m, P(p), P(AT(const uint32_t *, H->exp2_lut)),
+                    uint32_t a[] = {P(V(sh, t)), (uint32_t)m, P(p), P(AT(const uint32_t *, H->exp2_lut)),
                                     (uint32_t)H->log2e, H->exp2_bits};
                     vcmd(VOP_SOFTMAX, a, 6);
                 }
@@ -228,10 +246,11 @@ SMALL static void forward(const int32_t *token, int pos, int n) {
                                     (uint32_t)H->p_frac, P(pv)};
                     vcmd(VOP_MULSC, a, 6);
                 }
-                vquant(pv, m, m, p8 + t * VEC, 1, 0, p8m + t, p8e + t, 0);
+                vquant(pv, m, m, ph + t * VEC, 1, 0, pm + t, pe + t, 0);
             }
-            mv(VTl + h * hs * seq, seq, hs, len, p8, &H->p_row_m, &H->p_row_e, 0,
-               p8m, p8e, att + h * hs);
+            npu_ahead = 0;
+            mv(VTl + h * hs * seq, seq, hs, len, ph, &H->p_row_m, &H->p_row_e, 0,
+               pm, pe, att + h * hs);
         }
 
         EACH(t) quant_x8(V(att, t), dim, t);
@@ -412,7 +431,7 @@ void llm_run(void) {
     p8 = (int8_t *)carve(&at, NB * VEC);
 #ifdef LLM_VPU
     int32_t **sc[] = {&x8m, &x8e, &p8m, &p8e, &best};
-    for (unsigned i = 0; i < sizeof sc / sizeof sc[0]; i++) *sc[i] = (int32_t *)carve(&at, 4 * NB);
+    for (unsigned i = 0; i < sizeof sc / sizeof sc[0]; i++) *sc[i] = (int32_t *)carve(&at, 2 * 4 * NB);
     qsm = (int32_t *)carve(&at, 4 * MAX_HEADS * NB);
     qse = (int32_t *)carve(&at, 4 * MAX_HEADS * NB);
 #else

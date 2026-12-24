@@ -9,12 +9,20 @@ stories15M (6 layers, dim 288, vocab 32000) in cycle-accurate simulation
 (Verilator), bit-exact against a Python reference of the same fixed-point
 model.
 
-**323K cycles per generated token, 301x the core alone**, with the NPU streaming
-weights for 87% of that time; about 405 tokens per second at the core's
-131 MHz in 45 nm (OpenROAD), for an estimated 134x less on-chip energy.
+**315K cycles per generated token, 309x the core alone**, with the NPU streaming
+weights for 89% of that time; about 416 tokens per second at the core's
+131 MHz in 45 nm (OpenROAD), for an estimated 136x less on-chip energy.
+
+`make demo`: type a prompt, and the simulated RTL writes the story as you watch
+(1 to 2 tokens per second on a laptop).
 
 ```
-prompt "Once upon a time" -> "Once upon a time, there was a"
+> Once upon a time
+Once upon a time, there was a little girl named Lily. She loved to play outside in
+
+Tokens match the Python reference.
+  prompt         5 tokens, first new token after 4.3 ms at 131 MHz
+  generated      16 tokens, 314.8K cycles each: 416 tokens/s at 131 MHz
 ```
 
 ## Design
@@ -53,23 +61,25 @@ hash (a check, not the model). From `make results` ([docs/results.md](docs/resul
 
 | Model | CPU only | CPU + NPU | CPU + NPU + VPU | Speedup |
 |---|---:|---:|---:|---:|
-| stories15M | 97.0M | 3.95M | **323K** | 301x |
-| small (random, 2 layers) | 1.19M | 336K | 14.2K | 84x |
+| stories15M | 97.0M | 3.95M | **315K** | 309x |
+| small (random, 2 layers) | 1.19M | 336K | 13.5K | 89x |
 
 Where a stories15M token goes (CPU + NPU + VPU):
 
 | | Cycles | |
 |---|---:|---|
-| NPU | 280.5K | 270K beats read: the port is 96% busy while it runs |
-| VPU | 41.1K | load 13.4K, passes 9.2K, divide 8.2K, write acks 6.5K, stores 3.8K |
-| CPU only | 1.1K | issuing commands, reading the token |
+| NPU busy | 281.4K | 270K beats read: the port is 96% busy while it runs |
+| VPU busy | 41.9K | load 13.4K, passes 9.2K, divide 8.2K, write acks 6.5K, stores 3.8K |
+| Both busy | -10.1K | attention heads, RoPE |
+| Neither | 1.3K | issuing commands, reading the token |
 | Floor | 261K | weight bytes / 64 B per cycle; 237K without row padding |
 
 - The NPU alone takes the matvecs (25x); the CPU then spends 3.7M cycles per
   token on quantize, SiLU, norms and softmax. The VPU takes those.
-- The units never run at the same time: within a token the work is mostly
-  a serial chain. Of the 62K above the floor, 41K is the VPU and 20K is the
-  NPU's own overhead (x, scales, KV cache, pipeline fill).
+- The units overlap where the data allows: the NPU scores the next attention
+  head while the VPU does the last one's softmax. The rest of a token is mostly
+  a serial chain. Of the 54K above the floor, 32K is the VPU alone and 20K is
+  the NPU's own overhead (x, scales, KV cache, pipeline fill).
 
 ### Prompt (prefill)
 
@@ -77,11 +87,11 @@ Prompt tokens are known in advance, so those before the last skip the
 classifier and run 4 at a time, sharing every weight beat (matmul mode).
 stories15M, 64-token prompt (`make llm-sim LLM_BENCH=1`), CPU + NPU + VPU:
 
-| | Like generation | No classifier | + Matmul mode |
-|---|---:|---:|---:|
-| Cycles per prompt token | 324.5K | 154.4K | **67.1K** (4.8x) |
-| ... NPU / VPU | | 117.5K / 36.6K | 30.3K / 36.5K |
-| Prompt to the first new token, at 131 MHz | 159 ms | 77 ms | **35 ms** |
+| | Like generation | No classifier | + Matmul mode | + Heads overlap |
+|---|---:|---:|---:|---:|
+| Cycles per prompt token | 324.5K | 154.4K | 67.1K | **64.7K** (5.0x) |
+| ... NPU / VPU | | 117.5K / 36.6K | 30.3K / 36.5K | 30.6K / 36.8K |
+| Prompt to the first new token, at 131 MHz | 159 ms | 77 ms | 35 ms | **34 ms** |
 
 The NPU's part is 3.9x shorter; the VPU, still one token at a time, is now
 the larger part.
@@ -98,8 +108,8 @@ as SRAMs, and paths through them are not timed.
 | NPU | 1.014 mm² | 275 MHz | synthesis, clock gated; about 0.75 mm² with SRAM macros (estimate). Without gates: 1.213 mm², 261 MHz |
 | VPU | 0.653 mm² + SRAMs | 132 MHz | synthesis at full size, clock gated; about 0.8 mm² with its SRAMs (estimate). Without gates: 0.693 mm², 126 MHz |
 
-- One clock, set by the core: **about 405 tokens per second** (131 MHz /
-  322.8K cycles).
+- One clock, set by the core: **about 416 tokens per second** (131 MHz /
+  314.5K cycles).
 - The VPU was first at 66 MHz: its multipliers are shared, so timing sees
   every op's worst chain at once (two or three products per cycle for
   NORM and SiLU). Registering every product brought it to 137 MHz with short
@@ -116,13 +126,13 @@ are counted, and OpenROAD turns them into power ([docs/power.md](docs/power.md),
 
 | | CPU only | CPU + NPU + VPU | |
 |---|---:|---:|---|
-| On chip | 51.3 mJ | **0.38 mJ** | 134x less |
+| On chip | 51.3 mJ | **0.38 mJ** | 136x less |
 | ... with DRAM (10 to 20 pJ/bit) | 52.7 to 54.0 mJ | 1.8 to 3.3 mJ | 29x to 17x less |
-| Average power on chip | 69 mW | 155 mW | |
+| Average power on chip | 69 mW | 157 mW | |
 
-- The units draw more power but finish 301x sooner. DRAM, about the same in
+- The units draw more power but finish 309x sooner. DRAM, about the same in
   both, is now the larger part.
-- **Clock gating halved it** (0.75 -> 0.38 mJ on chip, same cycles). The first
+- **Clock gating halved it** (0.73 -> 0.38 mJ on chip, same cycles). The first
   measurement showed an idle NPU using 77% of its busy power; synthesis now turns
   the registers' enables into 486 clock gates, with no RTL change. The gated
   netlists match the RTL on the model run and the units' whole test suites.
@@ -178,8 +188,8 @@ tokens go wrong without the one in `soc_wait`.
   the weight traffic. The array idles for the padding too, so removing it
   needs a new schedule (a column starts its next row mid-beat), not only
   packed rows.
-- **Overlap**: finer waits could run RoPE and attention on the VPU while the
-  NPU streams the next matrix.
+- **Overlapping two prompt batches**: a timing model gives about 1.26x on the
+  prompt, nothing for generation; not built ([design log](docs/design-log.md), step 18).
 - **Prompt on the VPU**: it takes one token at a time, now over half of a
   prompt token's cycles.
 
@@ -208,6 +218,7 @@ with numpy and pytest.
 git clone --recursive https://github.com/steve-cho0101/heterogeneous-llm-soc
 make models                     # download stories15M and its tokenizer (not committed)
 
+make demo                       # type a prompt, watch it write (STEPS=60 tokens, at most 256)
 make llm-sim LLM_VPU=1 LLM_MODEL=stories15M MAX_CYCLES=20000000   # NPU + VPU, ~3 min
 make llm-sim LLM_NPU=1 LLM_MODEL=stories15M MAX_CYCLES=60000000   # NPU only
 make llm-sim LLM_MODEL=stories15M LLM_STEPS=2 MAX_CYCLES=600000000   # CPU only

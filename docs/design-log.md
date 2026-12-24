@@ -760,3 +760,44 @@ Decisions as they were made: problem, options, choice, result.
   Paths through the SRAMs are not timed.
 - Left: the core (not gated) is now 39% of the on-chip energy; idle units are
   mostly leakage.
+
+## Step 18: overlapping the units
+
+- **Problem**: the NPU and VPU never ran at the same time (step 7). A prompt
+  token is 30K cycles of NPU and 36K of VPU, one after the other.
+- **Measured first**: every command of a real run (64-token prompt) was traced,
+  and its true dependencies taken from the addresses it reads and writes. A
+  timing model (CPU issue time, 64-word queues, shared read port) replays them
+  in other orders. It gives today's order within 0.2% of the simulation.
+
+| Model, stories15M, 64-token prompt | Prompt token | First generated token |
+|---|---:|---:|
+| As it was | 67.1K | 326.6K |
+| **Attention heads overlap** | 64.0K (1.05x) | 314.3K (1.04x) |
+| Two prompt batches, staggered | 53.3K (1.26x) | no change |
+| ... if issuing a command takes twice as long | 59.0K (1.14x) | |
+
+- **Choice**: heads only. Two batches missed the bar set beforehand (1.3x): both
+  often need the same unit, so they overlap a third of the time. It would
+  also cost a second set of buffers and code in a full 4 KiB I-cache.
+- **What changed** (`sw/llm/model.c`, no RTL): the NPU scores head h + 1 while the VPU
+  works on head h, and RoPE starts before Wk and Wv finish. VPU commands wait
+  for all NPU commands but the last `npu_ahead`. `s` and `p8` have two copies,
+  in space each vector already had.
+
+| Simulation, stories15M | Before | After |
+|---|---:|---:|
+| Generated token, short prompt | 322.8K | **314.5K** (-2.6%) |
+| ... after a 64-token prompt | 329.6K | 319.6K (-3.0%) |
+| Prompt token (64-token prompt) | 67.1K | **64.7K** (-3.6%) |
+| Prompt to the first new token | 4.55M | 4.39M (34 ms) |
+| Both units busy, generated token | 0 | 10.1K |
+
+- The model was a little optimistic (4% and 5% predicted, 3% and 4% measured).
+- About 416 tokens per second at 131 MHz (was 405); on chip 383 -> 378 µJ per
+  generated token (136x less than CPU only).
+- `make demo` (`scripts/demo.py`): type a prompt, the simulated SoC writes the story
+  live. Its build leaves out the logit hash; tokens are checked afterwards.
+- Tests: tokens and logit hashes equal the reference (both models, all logits,
+  five stress configurations). Waiting for one NPU command too few, or
+  one copy instead of two, gives wrong tokens.
