@@ -63,6 +63,23 @@ module axi_mem
     write_beat(addr, axi_data_t'(data) << (32 * addr[5:2]), axi_strb_t'(4'hF) << (4 * addr[5:2]));
   endfunction
 
+  // A whole 4 KiB page, beat 0 first (large images: much faster than words)
+  function automatic void write_page(int unsigned addr, input axi_data_t data [64]);
+    int first;
+    new_page(addr);
+    first = int'(pages[addr >> 12]) * 64;
+    for (int i = 0; i < 64; i++) pool[first + i] = data[i];
+  endfunction
+
+  function automatic void new_page(int unsigned addr);
+    if (!pages.exists(addr >> 12)) begin
+      if (n_pages == PAGES) $fatal(1, "axi_mem: over %0d MB written (MEM_MB)", MEM_MB);
+      for (int i = 0; i < 64; i++) pool[n_pages * 64 + i] = '0;
+      pages[addr >> 12] = PW'(n_pages);
+      n_pages++;
+    end
+  endfunction
+
   function automatic axi_data_t read_beat(int unsigned addr);
     if (addr >> 12 != rd_tag) begin
       if (!pages.exists(addr >> 12)) return '0;
@@ -74,12 +91,7 @@ module axi_mem
 
   function automatic void write_beat(int unsigned addr, axi_data_t data, axi_strb_t strb);
     axi_data_t m;
-    if (!pages.exists(addr >> 12)) begin
-      if (n_pages == PAGES) $fatal(1, "axi_mem: over %0d MB written (MEM_MB)", MEM_MB);
-      for (int i = 0; i < 64; i++) pool[n_pages * 64 + i] = '0;
-      pages[addr >> 12] = PW'(n_pages);
-      n_pages++;
-    end
+    new_page(addr);
     for (int j = 0; j < AXI_STRB_W; j++) m[8*j +: 8] = {8{strb[j]}};
     pool[{pages[addr >> 12], addr[11:6]}] = (pool[{pages[addr >> 12], addr[11:6]}] & ~m) | (data & m);
   endfunction

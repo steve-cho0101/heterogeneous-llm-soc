@@ -92,24 +92,21 @@ module soc_tb
 
   localparam logic [31:0] IMAGE_BASE   = 32'h4000_0000;
 
+  // A 4 KiB page at a time; the rest of the last page is 0
+  axi_data_t page [64];
+
   task automatic load_image(string file);
-    int fd, c, n;
-    logic [31:0] w;
+    int fd, got, n;
     fd = $fopen(file, "rb");
     if (fd == 0) $fatal(1, "cannot open %s", file);
     n = 0;
-    w = '0;
-    c = $fgetc(fd);
-    while (c != -1) begin
-      w[8 * (n % 4) +: 8] = 8'(c);
-      n++;
-      if (n % 4 == 0) begin
-        u_mem.write_word(IMAGE_BASE + 32'(n - 4), w);
-        w = '0;
-      end
-      c = $fgetc(fd);
-    end
-    if (n % 4 != 0) u_mem.write_word(IMAGE_BASE + 32'(n - n % 4), w);
+    do begin
+      foreach (page[i]) page[i] = '0;
+      got = $fread(page, fd);
+      foreach (page[i]) page[i] = {<<8{page[i]}};      // $fread puts the first byte on top
+      if (got > 0) u_mem.write_page(IMAGE_BASE + 32'(n), page);
+      n += got;
+    end while (got == 4096);
     $fclose(fd);
     $display("loaded %s: %0d bytes at %h", file, n, IMAGE_BASE);
   endtask
