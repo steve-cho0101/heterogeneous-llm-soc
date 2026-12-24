@@ -21,7 +21,7 @@
       .tiny   { font-size: 10px; fill: #111; text-anchor: middle; }
       .tinyl  { font-size: 10.5px; fill: #111; font-style: italic; }
       .wire   { fill: none; stroke: #111; stroke-width: 1; marker-end: url(#arrow); }
-      .line   { fill: none; stroke: #111; stroke-width: 1; }
+      .line   { fill: none; stroke: #111; stroke-width: 1; stroke-linecap: square; }
       .both   { marker-start: url(#arrow); }
       .cmd    { fill: none; stroke: #111; stroke-width: 2.4; marker-end: url(#arrow-thick); }
       .cmdl   { fill: none; stroke: #111; stroke-width: 2.4; }
@@ -110,10 +110,10 @@
   <text class="note" x="434" y="520" text-anchor="end">shared range</text>
   <path class="wire both" d="M120,200 V588"/>
   <path class="wire both" d="M225,300 V588"/>
-  <path class="cmdl" d="M705,398 V420 M560,420 H820"/>
-  <path class="cmd" d="M560,420 V443"/>
+  <path class="cmdl" d="M705,398 V420"/>
+  <path class="cmd" d="M705,420 H560 V443"/>
   <path class="cmd" d="M690,420 V443"/>
-  <path class="cmd" d="M820,420 V443"/>
+  <path class="cmd" d="M705,420 H820 V443"/>
   <text class="note" x="699" y="414" text-anchor="end">commands</text>
   <path class="wire both" d="M560,544 V588"/>
   <path class="wire both" d="M690,544 V588"/>

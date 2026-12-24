@@ -21,7 +21,7 @@
       .tiny   { font-size: 10px; fill: #111; text-anchor: middle; }
       .tinyl  { font-size: 10.5px; fill: #111; font-style: italic; }
       .wire   { fill: none; stroke: #111; stroke-width: 1; marker-end: url(#arrow); }
-      .line   { fill: none; stroke: #111; stroke-width: 1; }
+      .line   { fill: none; stroke: #111; stroke-width: 1; stroke-linecap: square; }
       .both   { marker-start: url(#arrow); }
       .cmd    { fill: none; stroke: #111; stroke-width: 2.4; marker-end: url(#arrow-thick); }
       .cmdl   { fill: none; stroke: #111; stroke-width: 2.4; }
