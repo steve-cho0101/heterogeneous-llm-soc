@@ -9,12 +9,12 @@ stories15M (6 layers, dim 288, vocab 32000) in cycle-accurate simulation
 (Verilator), bit-exact against a Python reference of the same fixed-point
 model.
 
-**315K cycles per generated token, 308x the core alone** (182x with DDR4 timing), with the NPU streaming
-weights for 89% of that time; about 416 tokens per second at the core's
-131 MHz in 45 nm (OpenROAD), for an estimated 89x less on-chip energy (DDR4 timing).
+**About 425 tokens per second, 182x faster than the core alone, with an estimated 89x less
+on-chip energy.** That is 308K cycles per generated token with DDR4-2400 timing, at the core's
+131 MHz in 45 nm (OpenROAD). The NPU streams weights for 92% of that time.
 
 `make demo`: type a prompt, and the simulated RTL writes the story as you watch
-(1 to 2 tokens per second on a laptop).
+(1 to 2 tokens per second on a laptop; its memory is the simpler fixed latency below).
 
 ```
 > Once upon a time
@@ -40,7 +40,7 @@ next token (argmax on the VPU).
 | NPU | 16 x 16 int8 PEs, output stationary, in 4 banks of 4 x 16. Generation uses one bank (split-K matvec): 64 MACs per cycle, matching the 64 B/cycle memory port. The prompt uses all 4, one token each, sharing the weights: 256 MACs per cycle. Per-row and per-vector rescale to Q16.16 |
 | VPU | 16 int32 lanes (two shared multipliers each), 4 KiB SRAM operand buffers, sequential divide and square root: dequant, rmsnorm, quantize, RoPE, softmax, SiLU, add, argmax |
 | Copy engine | DMA, 64 B per beat |
-| Interconnect | 512-bit AXI, 6 masters; memory model with latency, jitter and a request queue |
+| Interconnect | 512-bit AXI, 6 masters; memory model with DDR4 or DDR5 timing, or a fixed latency with jitter |
 
 <details>
 <summary>NPU and VPU</summary>
@@ -56,44 +56,46 @@ Details: [docs/spec.md](docs/spec.md). Decisions and what each step found:
 
 ## Results
 
-Cycles per generated token (decode), memory latency 30, without the logit
-hash (a check, not the model). From `make results` ([docs/results.md](docs/results.md)).
+Cycles per generated token (decode), stories15M, DDR4-2400 timing ([docs/dram.md](docs/dram.md),
+`make dram`). Every output matches the reference.
 
-| Model | CPU only | CPU + NPU | CPU + NPU + VPU | Speedup |
-|---|---:|---:|---:|---:|
-| stories15M | 97.0M | 3.95M | **315K** | 308x |
-| small (random, 2 layers) | 1.19M | 336K | 14.3K | 83x |
+| | CPU only | CPU + NPU | CPU + NPU + VPU |
+|---|---:|---:|---:|
+| Per token | 56.2M cycles | 2.22M cycles | **308K cycles** |
+| Speedup | 1x | 25x | **182x** |
+| At 131 MHz | 2.3 tokens/s | 59 tokens/s | **425 tokens/s** |
 
-With DRAM timing instead of a fixed latency (`make dram`, [docs/dram.md](docs/dram.md)):
-
-| stories15M | CPU only | CPU + NPU + VPU | Speedup | Tokens per second |
-|---|---:|---:|---:|---:|
-| Fixed latency, 30 cycles (229 ns) | 97.0M | 315K | 308x | 416 |
-| DDR4-2400, 19.2 GB/s | 56.2M | 308K | **182x** | 425 |
-| DDR5-4400, one 32-bit half, 17.6 GB/s | not run | 311K | – | 421 |
-| DDR4-2400, 16 bits, 4.8 GB/s | not run | 569K | – | 230 |
-
-- The accelerated chip barely changes: its own port (8.4 GB/s) is the limit, not the DRAM.
-- The core alone gains most: it waits for one 4-byte weight load at a time, and real DRAM
-  answers sooner than 229 ns.
-- Energy below uses DDR4 timing; the other numbers use the fixed latency.
-
-Where a stories15M token goes (CPU + NPU + VPU):
+Where a token goes (CPU + NPU + VPU):
 
 | | Cycles | |
 |---|---:|---|
-| NPU busy | 281.5K | 270K beats read: the port is 96% busy while it runs |
-| VPU busy | 41.9K | load 13.4K, passes 9.2K, divide 8.2K, write acks 6.5K, stores 3.8K |
-| Both busy | -10.1K | attention heads, RoPE |
-| Neither | 1.4K | issuing commands, reading the token |
+| NPU busy | 282.1K | 270K beats read: the port is 96% busy while it runs |
+| VPU busy | 33.4K | norms, quantize, softmax, SiLU, RoPE, argmax |
+| Both busy | -8.3K | attention heads, RoPE |
+| Neither | 0.9K | issuing commands, reading the token |
 | Floor | 261K | weight bytes / 64 B per cycle; 237K without row padding |
 
-- The NPU alone takes the matvecs (25x); the CPU then spends 3.7M cycles per
+- The NPU alone takes the matvecs (25x); the CPU then spends 1.9M cycles per
   token on quantize, SiLU, norms and softmax. The VPU takes those.
 - The units overlap where the data allows: the NPU scores the next attention
   head while the VPU does the last one's softmax. The rest of a token is mostly
-  a serial chain. Of the 54K above the floor, 32K is the VPU alone and 20K is
+  a serial chain. Of the 47K above the floor, 25K is the VPU alone and 21K is
   the NPU's own overhead (x, scales, KV cache, pipeline fill).
+
+### How much the memory matters
+
+| Memory | CPU only | CPU + NPU + VPU | Speedup | Tokens per second |
+|---|---:|---:|---:|---:|
+| **DDR4-2400, 19.2 GB/s** | 56.2M cycles | 308K cycles | **182x** | 425 |
+| DDR5-4400, one 32-bit half, 17.6 GB/s | not run | 311K cycles | – | 421 |
+| DDR4-2400, 16 bits, 4.8 GB/s | not run | 569K cycles | – | 230 |
+| Fixed latency, 30 cycles (229 ns) | 97.0M cycles | 315K cycles | 308x | 416 |
+
+- The accelerated chip barely changes: its own port (8.4 GB/s) is the limit, not the DRAM.
+- The core alone waits for about one 4-byte weight load at a time, so a slow memory flatters
+  the speedup. DDR4 answered it in 65 ns.
+- The fixed latency is the simulator's default and what `make results` uses
+  ([docs/results.md](docs/results.md)). Tables below say so where they use it.
 
 ### Guessing tokens (speculative decoding)
 
@@ -101,7 +103,7 @@ The CPU guesses up to 3 next tokens, from the text so far and a 512 KB table of 
 sequences. One NPU pass checks them all (matmul mode); the first wrong one ends the pass.
 Same output, no RTL change ([design log](docs/design-log.md), step 22).
 
-| 60 prompts kept out of the table | Speedup | Tokens per second at 131 MHz |
+| 60 prompts kept out of the table | Speedup | Tokens per second at 131 MHz, fixed latency |
 |---|---:|---:|
 | stories15M | **1.39x** | 416 -> about 575 |
 | SmolLM2-135M chat | **1.36x** | 53 -> about 73 |
@@ -113,7 +115,7 @@ itself: 1.40x over 8 stories. The other tables here are without guessing.
 ### Chat models on the same RTL
 
 SmolLM2-Instruct, 135M and 360M parameters (9x and 24x the weights), run with no RTL
-change, bit-exact against the reference:
+change, bit-exact against the reference (DDR4 timing):
 
 ```
 What is the capital of France?  ->  The capital of France is Paris.
@@ -122,9 +124,9 @@ What is the capital of France?  ->  The capital of France is Paris.
 | | 135M | 360M |
 |---|---:|---:|
 | Layers, dim, FFN | 30, 576, 1536 | 32, 960, 2560 |
-| Cycles per generated token | 2.45M | 6.25M |
-| At 131 MHz | 53 tokens/s | 21 tokens/s |
-| Question to the first new token | 208 ms | 520 ms |
+| Per generated token | 2.40M cycles | 6.20M cycles |
+| At 131 MHz | 55 tokens/s | 21 tokens/s |
+| Question to the first new token | 193 ms | 497 ms |
 | Right answers, 60 sums | 33 | **46** |
 | Right answers, 40 facts | 33 | **40** |
 
@@ -138,13 +140,15 @@ a short answer takes about 1 to 2 minutes. The context is 512 tokens.
 
 Prompt tokens are known in advance, so those before the last skip the
 classifier and run 4 at a time, sharing every weight beat (matmul mode).
-stories15M, 64-token prompt (`make llm-sim LLM_BENCH=1`), CPU + NPU + VPU:
+stories15M, 64-token prompt (`make llm-sim LLM_BENCH=1`), CPU + NPU + VPU, fixed latency:
 
 | | Like generation | No classifier | + Matmul mode | + Heads overlap |
 |---|---:|---:|---:|---:|
 | Cycles per prompt token | 324.5K | 154.4K | 67.1K | **64.7K** (5.0x) |
 | ... NPU / VPU | | 117.5K / 36.6K | 30.3K / 36.5K | 30.6K / 36.8K |
 | Prompt to the first new token, at 131 MHz | 159 ms | 77 ms | 35 ms | **34 ms** |
+
+With DDR4 timing: 56.7K cycles per prompt token, first new token after 30 ms.
 
 The NPU's part is 3.9x shorter; the VPU, still one token at a time, is now
 the larger part.
@@ -161,8 +165,8 @@ as SRAMs, and paths through them are not timed.
 | NPU | 1.014 mm² | 275 MHz | synthesis, clock gated; about 0.75 mm² with SRAM macros (estimate). Without gates: 1.213 mm², 261 MHz |
 | VPU | 0.653 mm² + SRAMs | 132 MHz | synthesis at full size, clock gated; about 0.8 mm² with its SRAMs (estimate). Without gates: 0.693 mm², 126 MHz |
 
-- One clock, set by the core: **about 416 tokens per second** (131 MHz /
-  314.8K cycles).
+- One clock, set by the core: **about 425 tokens per second** (131 MHz /
+  308.0K cycles).
 - The VPU was first at 66 MHz: its multipliers are shared, so timing sees
   every op's worst chain at once (two or three products per cycle for
   NORM and SiLU). Registering every product brought it to 137 MHz with short
