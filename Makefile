@@ -310,28 +310,17 @@ $(BUILD)/llm/host: sw/llm/host.c $(LLM_SRC) $(LLM_HDR)
 	@mkdir -p $(dir $@)
 	cc -O2 -Wall -Wextra -o $@ sw/llm/host.c $(LLM_SRC)
 
-$(BUILD)/sw/llm.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) sw/common/soc.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common $(CORE)/sw/common/crt0.S sw/llm/main_soc.c $(LLM_SRC) -lgcc -o $@
+# The SoC builds: CPU only; matvecs on the NPU (_prof: cycles per kind of work,
+# LLM_PROF=1); NPU and VPU (_demo: no logit hash, for make demo and chat)
+$(BUILD)/sw/llm_npu.elf:      LLM_DEF := -DLLM_NPU
+$(BUILD)/sw/llm_npu_prof.elf: LLM_DEF := -DLLM_NPU -DLLM_PROF
+$(BUILD)/sw/llm_vpu.elf:      LLM_DEF := -DLLM_NPU -DLLM_VPU
+$(BUILD)/sw/llm_demo.elf:     LLM_DEF := -DLLM_NPU -DLLM_VPU -DLLM_DEMO
+$(BUILD)/sw/llm_vpu.elf $(BUILD)/sw/llm_demo.elf: LLM_DRAFT_C := sw/llm/draft.c
 
-# NPU and VPU (LLM_VPU=1)
-$(BUILD)/sw/llm_vpu.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) sw/common/soc.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
+$(patsubst %,$(BUILD)/sw/%.elf,llm llm_npu llm_npu_prof llm_vpu llm_demo): sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) sw/common/soc.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common -DLLM_NPU -DLLM_VPU $(CORE)/sw/common/crt0.S sw/llm/main_soc.c $(LLM_SRC) sw/llm/draft.c -lgcc -o $@
-
-# ... without the logit hash (make demo)
-$(BUILD)/sw/llm_demo.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) sw/common/soc.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common -DLLM_NPU -DLLM_VPU -DLLM_DEMO $(CORE)/sw/common/crt0.S sw/llm/main_soc.c $(LLM_SRC) sw/llm/draft.c -lgcc -o $@
-
-# Matvecs on the NPU; _prof: cycles per kind of work (LLM_PROF=1)
-$(BUILD)/sw/llm_npu_prof.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) sw/common/soc.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common -DLLM_NPU -DLLM_PROF $(CORE)/sw/common/crt0.S sw/llm/main_soc.c $(LLM_SRC) -lgcc -o $@
-
-$(BUILD)/sw/llm_npu.elf: sw/llm/main_soc.c $(LLM_SRC) $(LLM_HDR) sw/common/soc.h $(CORE)/sw/common/crt0.S $(CORE)/sw/common/link.ld
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common -DLLM_NPU $(CORE)/sw/common/crt0.S sw/llm/main_soc.c $(LLM_SRC) -lgcc -o $@
+	$(CC) $(CFLAGS) -Wall -Wextra -Isw/common $(LLM_DEF) $(CORE)/sw/common/crt0.S sw/llm/main_soc.c $(LLM_SRC) $(LLM_DRAFT_C) -lgcc -o $@
 
 llm-host: $(BUILD)/llm/host $(LLM_IMG)
 	$(BUILD)/llm/host $(LLM_IMG) > $(BUILD)/llm/$(LLM_NAME).host.out

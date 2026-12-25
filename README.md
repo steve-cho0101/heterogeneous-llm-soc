@@ -294,7 +294,7 @@ make power                      # energy per token (Docker, netlists from script
 
 make draft-test                 # guessed tokens with the small models
 make soc-test                   # MMIO, copy engine, ordering rules, NPU, VPU
-make soc-test MMIO_LAT=60       # slow MMIO reads: stale reads without the dependency
+make soc-test MMIO_LAT=60       # slow MMIO reads: results go stale without the fences
 make test                       # the core's programs, commit trace vs the reference
 make random N=100               # random programs (data cached)
 make urandom N=100              # ... data uncached
@@ -308,5 +308,5 @@ make llm-sim LLM_VPU=1 LLM_MODEL=smollm2 LLM_PROMPT="What is the capital of Fran
 make llm-host                   # the C model natively, vs the reference
 ```
 
-Memory model: `MEM_LATENCY=30`, `JITTER=`, `WR_DELAY=`, `MEM_QUEUE=64`;
+Memory model: `DRAM=ddr4` (or `ddr5`, `ddr4x32`, `ddr4x16`), or a fixed `MEM_LATENCY=30`, `JITTER=`, `WR_DELAY=`, `MEM_QUEUE=64`;
 core: `WIDTH=`, `PRED=`, `MSHRS=`; `MMIO_LAT=`.

@@ -22,7 +22,6 @@ import argparse
 import concurrent.futures as cf
 import importlib.util
 import pathlib
-import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("core_synth", ROOT / "core" / "scripts" / "synth.py")

@@ -24,7 +24,6 @@ from .quantize import QMatrix, QModel, quantize
 MAGIC = 0x324D4C4C            # "LLM2"
 ALIGN = 64
 HEADER_WORDS = 48
-LAYER_WORDS = 2 + 7 * 3       # rms_att, rms_ffn, then (w, m, e) for wq wk wv wo w1 w2 w3
 
 
 class Image:

@@ -1,6 +1,6 @@
 // ops.h - the fixed-point operations, in software: each matches the function
 // of the same name in ref/fixed_ops.py bit for bit (tests/test_c_ops.py).
-// Later steps send the same operations to the NPU and VPU instead.
+// The NPU and VPU do the same operations in hardware.
 //
 // Activations are int32 Q16.16. A scale is a pair (m, e): m * 2^-e.
 

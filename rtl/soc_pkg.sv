@@ -19,7 +19,6 @@ package soc_pkg;
   localparam int AXI_ID_W   = 8;
   localparam int MIDX_W     = 3;                   // master index: up to 8 masters
   localparam int MID_W      = AXI_ID_W - MIDX_W;   // a master's own id bits
-  localparam int BEAT_OFF_W = $clog2(AXI_STRB_W);  // byte offset within a beat
 
   typedef logic [AXI_ID_W-1:0]   axi_id_t;
   typedef logic [AXI_DATA_W-1:0] axi_data_t;

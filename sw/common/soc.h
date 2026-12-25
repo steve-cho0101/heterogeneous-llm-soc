@@ -87,17 +87,17 @@ static inline void soc_matvec(const void *w, uint32_t ws, uint32_t rows, uint32_
     volatile uint32_t *cmd = &UNIT_REG(UNIT_NPU, REG_CMD);
     *cmd = soc_header(OP_MATVEC, wait_unit, 13);
     *cmd = wait_count;
-    *cmd = (uint32_t)(uintptr_t)w;
+    *cmd = SOC_PTR(w);
     *cmd = ws;
     *cmd = rows;
     *cmd = cols;
-    *cmd = (uint32_t)(uintptr_t)x;
-    *cmd = (uint32_t)(uintptr_t)rm;
-    *cmd = (uint32_t)(uintptr_t)re;
+    *cmd = SOC_PTR(x);
+    *cmd = SOC_PTR(rm);
+    *cmd = SOC_PTR(re);
     *cmd = ss;
-    *cmd = (uint32_t)(uintptr_t)vm;
-    *cmd = (uint32_t)(uintptr_t)ve;
-    *cmd = (uint32_t)(uintptr_t)y;
+    *cmd = SOC_PTR(vm);
+    *cmd = SOC_PTR(ve);
+    *cmd = SOC_PTR(y);
 }
 
 // NPU MATMUL: n MATVECs (n <= NPU_BANKS) with one matrix, in about the time of
@@ -124,7 +124,6 @@ static inline void soc_wait(uint32_t unit, uint32_t count)
     while ((int32_t)(UNIT_REG(unit, REG_DONE) - count) < 0) {}
     soc_fence();
 }
-
 
 static inline uint64_t soc_cycles(void)
 {

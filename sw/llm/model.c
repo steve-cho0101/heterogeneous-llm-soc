@@ -144,7 +144,6 @@ NOINLINE static void matvec(const llm_matrix_t *mat, int rows, int cols, const i
        AT(const int32_t *, mat->e), 1, vm, ve, out);
 }
 
-
 #define LOGITS(t) (logits + (t) * (A64(4 * H->vocab) / 4))    // t is 0 without the VPU
 
 static uint32_t hash = 0x811C9DC5u;

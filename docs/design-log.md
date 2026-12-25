@@ -1,6 +1,7 @@
 # Design log
 
-Decisions as they were made: problem, options, choice, result.
+Decisions as they were made: problem, options, choice, result. Steps 8 and 21
+were dropped; step 9 was the README.
 
 ## Step 1: the core behind AXI
 
@@ -10,8 +11,7 @@ Decisions as they were made: problem, options, choice, result.
   a DDR port and later the NPU/VPU DMAs are AXI4.
 - **Choice**: one AXI type for every port, 512-bit data (the DDR port's
   width), single-beat transfers, AW and W accepted together. Narrow transfers
-  use their address's byte lanes, as AXI requires. Bursts come with the NPU
-  DMA (step 5); the shell boundary will need AW and W split (step 8).
+  use their address's byte lanes, as AXI requires.
 
 ### Reads wait for writes (both bridges)
 
@@ -169,8 +169,6 @@ Decisions as they were made: problem, options, choice, result.
 - **Choice**: a small DMA (`rtl/copy_engine.sv`, 1 command: copy) behind
   the same front as the NPU and VPU will use (`rtl/cmd_queue.sv`: FIFO,
   wait field, DONE/ACCEPTED/STATUS). It is an AXI master of its own.
-- **Result**: the rules are tested end to end now; step 5 only adds an
-  engine behind the queue.
 
 ### Decode after the uncached bridge
 
@@ -179,7 +177,7 @@ Decisions as they were made: problem, options, choice, result.
   The memory model never sees MMIO addresses; the testbench reads console
   and marker from SoC ports instead of watching the bus.
 - **MMIO writes wait** in `word_axi` until every earlier write is
-  acknowledged (one extra condition on AW valid).
+  acknowledged (one extra condition on AW valid; replaced by FENCE in step 10).
 
 ### Rules that need a test that fails without them
 
@@ -205,7 +203,8 @@ Decisions as they were made: problem, options, choice, result.
   (doesn't help: the LSQ picks the load before looking at ready); chain the
   polls.
 - **Choice**: each poll's address depends on the previous count
-  (`soc_wait`): one poll in flight, and stores drain while it is out.
+  (`soc_wait`): one poll in flight, and stores drain while it is out. (Step 10
+  fixed it in the core.)
 - **Result**: copy, order and all configurations pass.
 
 ### Found: store-to-load forwarding for any address
@@ -228,8 +227,7 @@ Decisions as they were made: problem, options, choice, result.
   bytes enter at column 0 and move one column per step, meeting each
   column's bytes in time. A column's 4 sums are added the step after its
   next group starts: one output per step, so one rescale pipeline.
-- **Built**: 4 x 16 PEs (the rows split-K uses); matmul mode (16 rows) is
-  still optional.
+- **Built**: 4 x 16 PEs, the rows split-K uses (step 14 adds matmul mode).
 
 ### Alignment instead of a realign unit
 
@@ -247,8 +245,8 @@ Decisions as they were made: problem, options, choice, result.
   every other cycle. `axi_mem` held 16 reads, and at latency 30 that caps a
   master at 16/30 beats per cycle.
 - **Choice**: `MEM_QUEUE` knob, default 64 (a pipelined DDR path). 288x288:
-  53 MACs per cycle (57.6 is the limit with padded rows). Whether a real DDR
-  controller keeps that many reads in flight is unknown.
+  53 MACs per cycle (57.6 is the limit with padded rows). DDR4
+  timing sustains it too (step 24).
 
 ### Tests
 
@@ -301,8 +299,7 @@ Decisions as they were made: problem, options, choice, result.
 - **Quantize with groups and strides**: one command does all heads of K
   (padded rows), V^T (one byte per row: strided byte writes) or q, with a
   scale pair per group written where the KV scale arrays expect it.
-- **Not done**: overlapping load, compute and store. (The buffers were byte
-  arrays with 64 ports: fixed in step 11.)
+- **Not done**: overlapping load, compute and store.
 
 ### Units order themselves (wait field)
 
@@ -374,14 +371,6 @@ Decisions as they were made: problem, options, choice, result.
   VPU is now required: without it, the output mismatches (step 6: it still
   matched, the CPU wait covered it).
 
-### Not done
-
-- Row padding (24K beats, 9% of weight beats): needs the NPU to realign
-  weight rows.
-- Overlapping the units: both busy is 0. The chain within a token is mostly
-  serial; per-head attention and RoPE could overlap the NPU with finer wait
-  counts. The VPU (36.7K) is the rest of the gap.
-
 ### Results (`make results`, docs/results.md; latency 30, without the hash)
 
 | Model | CPU only | + NPU | + NPU + VPU | NPU busy |
@@ -393,12 +382,6 @@ Decisions as they were made: problem, options, choice, result.
   weight floor (261K beats), 34% of the unpadded one (237K).
 - The NPU-only build got faster (3.97M -> 3.56M) with no change to its
   work: a code-layout effect (D-cache misses), not a design result.
-
-## Step 9: write-up
-
-- The README is the write-up: design, results with the time breakdown, the
-  ordering rules the out-of-order core needs, verification, what's not done.
-- Results stay in cycles. There is no step 8 (dropped).
 
 ## Step 10: core changes for the interface
 
@@ -436,15 +419,11 @@ Decisions as they were made: problem, options, choice, result.
 
 ### Tests
 
-| Check | Result |
-|---|---|
-| core: `make test` (with `io_order.S`), 16 unit testbenches, lint | pass, 0 warnings |
-| core: random programs with uncached RAM, COUNT, fenced SNAP (`--io`) | 590 pass, six configurations |
-| core: I/O-load rule or FENCE rule removed | 20 of 20 random programs fail |
-| SoC: `make test`, lint | 9/9 match, 0 warnings |
-| SoC: soc-test, small model (NPU and VPU builds), five configurations | pass |
-| SoC: fence removed from `soc_wait` (MMIO_LAT 60) | `order` 62/64 stale; model tokens wrong from position 5 |
-| `order` without fences | 53/64 (latency 1), 62/64 (MMIO_LAT 60) stale; 0 with |
+- Core: its tests, 16 unit testbenches and 590 random programs with uncached RAM pass in
+  six configurations. Without the I/O-load rule or the FENCE rule, 20 of 20 fail.
+- SoC: every test and the small model pass in five configurations. Without the fence in
+  `soc_wait` (MMIO_LAT 60), 62 of 64 reads are stale and the model's tokens are wrong
+  from position 5.
 
 ### Results (`make results`, latency 30)
 
@@ -508,15 +487,6 @@ Decisions as they were made: problem, options, choice, result.
   shifts, saturation and multipliers, not the buffers, which are SRAM.
 - The longest path was argmax's 16-lane serial compare: a tree in step 12.
 
-### Tests
-
-| Check | Result |
-|---|---|
-| lint | 0 warnings |
-| soc-test (VPU: 127 commands, odd alignments), five configurations | pass |
-| small model, NPU and VPU builds, five configurations | outputs match |
-| stories15M, NPU + VPU | output matches |
-
 ### Results (latency 30, cycles per token without the hash)
 
 | | Before | Now |
@@ -530,6 +500,7 @@ Decisions as they were made: problem, options, choice, result.
 - The rest, +1.3K: a cycle per pass, store and load (the SRAM read, the
   last row) and softmax's exp (also a LUT pass).
 - Sharing the multipliers changed no cycle count (same 320,669).
+- Tests: soc-test and the small model in five configurations, and stories15M: outputs match.
 
 ## Step 12: OpenROAD (Nangate45), VPU pipelined to the core's clock
 
@@ -590,19 +561,12 @@ Decisions as they were made: problem, options, choice, result.
 
 - Layout cost about 4% (136 -> 131 MHz).
 
-### Tests
-
-| Check | Result |
-|---|---|
-| lint | 0 warnings |
-| soc-test, small model (VPU build), five configurations | pass, outputs match |
-| stories15M, NPU + VPU | output matches |
-
 ### Result
 
 - One SoC clock, set by the core: 130.8 MHz / 322.6K cycles = **about 405
   tokens per second** (stories15M, memory latency 30 cycles).
 - Without pipelining the VPU would have set it: about 66 MHz, 205 tokens/s.
+- Tests: soc-test and the small model in five configurations, and stories15M: outputs match.
 
 ## Step 13: no logits for known prompt tokens
 

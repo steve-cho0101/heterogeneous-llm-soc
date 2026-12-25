@@ -12,8 +12,7 @@ BOS = 1
 class Tokenizer:
     def __init__(self, path: pathlib.Path, vocab_size: int = 32000):
         data = path.read_bytes()
-        (self.max_token_length,) = struct.unpack_from("<i", data, 0)
-        off = 4
+        off = 4                                     # after the longest token's length
         self.vocab: list[bytes] = []
         self.scores: list[float] = []
         for _ in range(vocab_size):

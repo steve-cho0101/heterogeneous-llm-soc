@@ -4,8 +4,6 @@ token sequences of the fixed-point model (the hardware must reproduce them).
     python3 -m pytest tests          # or: make ref-test
 """
 
-import math
-
 import numpy as np
 import pytest
 
@@ -145,12 +143,6 @@ def test_matvec_float32_is_exact():
         assert np.array_equal(F.matvec(w, v, m, e, vec), F.matvec(w.astype(np.float32), v, m, e, vec))
 
 
-def test_blocks():
-    from ref.quantize import blocks
-    assert blocks(768) == [slice(0, 768)] and blocks(1024) == [slice(0, 1024)]
-    assert blocks(1536) == [slice(0, 768), slice(768, 1536)]
-
-
 # ---------------------------------------------------------------------------
 # Golden tokens: the fixed-point model's output, pinned. A change here means
 # the arithmetic changed, and the hardware must change with it.
@@ -244,6 +236,7 @@ def test_blocks():
     """W2's blocks: equal, at most 1024, whole 64-byte beats, as few as possible."""
     from ref.quantize import blocks
     assert [[b.stop - b.start for b in blocks(n)] for n in (176, 1024, 1536, 2560)] == [[176], [1024], [768] * 2, [640] * 4]
+    assert blocks(1536) == [slice(0, 768), slice(768, 1536)]
 
 
 needs_chat = pytest.mark.skipif(not (M.MODELS / "smollm2/model.safetensors").exists(), reason="run `make chat-model CHAT=smollm2`")

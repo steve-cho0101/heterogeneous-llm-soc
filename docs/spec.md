@@ -10,7 +10,7 @@ in simulation.
 - Generate text with a ~15M-parameter model, int8, on the CPU + NPU + VPU
 - Bit-exact against a Python reference of the same fixed-point model
 - Measure cycles per token: CPU only, CPU + NPU, CPU + NPU + VPU
-- Change the core only where the interface needs it (step 10): an uncached
+- Change the core only where the interface needs it: an uncached
   port, MMIO loads only at the ROB head, a FENCE that waits for write
   acknowledgements
 
@@ -123,7 +123,9 @@ Generating a token multiplies each matrix by one vector, so each weight
 byte is used once: one byte per MAC. The memory port is 64 B per cycle (the
 DDR port's width), so a matvec runs at most 64 MACs per cycle whatever
 the array size: one bank. A stories15M token is 261K weight beats (the
-NPU is busy 281K cycles).
+NPU is busy 281K cycles). A beat per cycle needs about latency-many reads in
+flight: the NPU keeps up to 64, and one DDR4-2400 channel sustains it within
+2% (design log, step 24).
 
 Prompt tokens are all known, so they can share each weight byte. Matmul
 mode gives the same weight beat to 4 banks: 4 tokens, 256 MACs per cycle, in
@@ -177,7 +179,7 @@ alignment), makes one or more passes over them, and writes the result
   copy per lookup, in even and odd rows, so words idx and idx + 1 are one
   read of each. Three finish stages; 7 cycles per row.
 - **Lanes**: two 33 x 33 multipliers each, shared by every op; every
-  product goes to a register (step 12: the VPU's clock matches the core's).
+  product goes to a register, so the VPU's clock matches the core's.
 
 | Op | Command | Arguments | Does |
 |---|---|---|---|
@@ -245,7 +247,7 @@ forever.
 ## Talking to the accelerators
 
 The core is out of order and its loads are speculative. The interface is
-safe by its design, plus three things the core does for it (step 10):
+safe by its design, plus three things the core does for it (design log, step 10):
 
 - **Commands are stores.** The core sends a store to memory only after it
   commits, so a command is never sent on a wrong path.
@@ -280,7 +282,7 @@ safe by its design, plus three things the core does for it (step 10):
 
 ## Core configuration
 
-The core comes from the submodule, with the step 10 changes:
+The core comes from the submodule, with the interface changes above:
 
 - `PRED=2` (TAGE) by default. It is 40% of the core's cells, and the CPU's code
   here is simple loops: `PRED=1` (bimodal) is the smaller option.
@@ -292,60 +294,5 @@ The core comes from the submodule, with the step 10 changes:
 
 ## Verification
 
-As built:
-
-1. **Python reference**: the fixed-point model; its ops (`ref/fixed_ops.py`)
-   are the contract, with golden hashes in `tests/`. The C ops match them
-   natively (ctypes tests).
-2. **Unit tests on the SoC** (`sw/soc_tests/`, `make soc-test`): MMIO,
-   ordering rules, copy engine, NPU (10 shapes, matmul with 1 to 4 vectors,
-   queued, waits, bad commands), VPU (127 commands against the C ops). Self-checking programs, not
-   separate testbenches: they exercise the real command path.
-3. **Ordering**: without the fences a result read goes stale (`order`
-   test, slow MMIO), and without the one in `soc_wait` the model's tokens
-   are wrong. The core's own tests check its side (step 10).
-4. **Small model** (2 layers, random weights) and **stories15M** (8
-   tokens) end to end: tokens and a hash of the logits equal the
-   reference, in all three configurations, under latency 1 to 100, jitter,
-   slow writes, a 1-wide core, slow MMIO.
-5. **The core's own tests** and random programs through the SoC, commit
-   trace against the ISS.
-
-## Build steps
-
-1. Repo, submodule, build system; the core runs its test programs in the new
-   SoC (behind AXI bridges, with a memory model) (done)
-2. Python reference: download stories15M, quantize, fixed-point forward pass,
-   small random model (done: `ref/`)
-3. CPU-only inference in C on the core (small model): the baseline (done:
-   `sw/llm/`)
-4. MMIO, uncached router, ordering rules (done: `rtl/mmio.sv`,
-   `rtl/uc_demux.sv`, `rtl/cmd_queue.sv`, `rtl/copy_engine.sv`,
-   `sw/soc_tests/`)
-5. NPU: split-K matvec, DMA, unit tests; matmuls offloaded (done:
-   `rtl/npu.sv`, `make llm-sim LLM_NPU=1`)
-6. VPU: operations, DMA, unit tests; element-wise steps offloaded (done:
-   `rtl/vpu.sv`, `make llm-sim LLM_VPU=1`)
-7. Full system in simulation: small model bit-exact, then stories15M; cycles
-   per token for the three configurations (done: `make results`,
-   `docs/results.md`)
-8. (dropped)
-9. Results and write-up (done: README, `docs/results.md`)
-10. Core changes for the interface: uncached port, MMIO loads at the ROB
-    head, FENCE; router and dependency tricks removed (done)
-11. VPU buffers as single-port SRAMs, multipliers shared across ops: the
-    VPU synthesizes (done)
-12. OpenROAD on Nangate45: clock and area per block, the core placed and
-    routed; VPU pipelined to the core's clock (done: `scripts/orfs/`)
-13. Prompt tokens before the last skip the classifier; prefill and decode
-    measured apart (done: `LLM_BENCH=1`)
-14. Matmul mode: 4 NPU banks, the prompt 4 tokens at a time (done)
-15. Later steps (4-bit test, energy, clock gating, overlap, chat models,
-    guessed tokens): design log, steps 15 to 24
-
-## Open questions
-
-- **DDR bandwidth**: one beat per cycle needs about latency-many reads in
-  flight. The memory model takes 64 (`MEM_QUEUE`); with 16 the NPU got half
-  the bandwidth (step 5).
-  With DRAM timing (step 24) one DDR4-2400 channel sustains it: within 2%.
+In the [README](../README.md#verification). The decisions behind this design, step by
+step: [design log](design-log.md).

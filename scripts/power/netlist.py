@@ -10,7 +10,6 @@ import re
 
 import numpy as np
 
-AXI_IN, AXI_OUT = [("axi_resp", 538)], [("axi_req", 684)]
 UNIT = ([("rst", 1), ("reg_req", 46), ("done_all", 128), ("axi_resp", 538)],
         [("reg_resp", 33), ("done_count", 32), ("axi_req", 684)])
 # Ports in probe.sv's order, most significant first
