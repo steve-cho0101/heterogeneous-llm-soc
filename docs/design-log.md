@@ -1021,3 +1021,24 @@ Right answers in int8:
 - On DRAM timing: `make soc-test`, the core's programs, 200 random programs, `make draft-test`,
   every logit of the small model. Without fences 23 of 64 reads are stale (DDR4), with them 0.
 - Not modeled: command bus conflicts, power-down, a second rank or channel.
+
+## Step 25: energy on DDR4 timing
+
+- **Problem**: step 24 changed the CPU-only time, so the 136x of steps 16 to 18 no longer held.
+- **Choice**: the same flow (`make power`) with `DRAM=ddr4`, with and without clock gates in one run.
+  `--fixed` keeps the old memory.
+
+| stories15M, one generated token | CPU only | NPU + VPU | Less energy |
+|---|---:|---:|---:|
+| On chip, fixed latency (step 18) | 51.3 mJ | 378 µJ | 136x |
+| **On chip, DDR4-2400** | 33.4 mJ | **374 µJ** | **89x** |
+| ... with DRAM, bytes asked for | 34.8 to 36.1 mJ | 1.8 to 3.2 mJ | 19x to 11x |
+| ... with DRAM, whole 64-byte bursts | 54.7 to 75.9 mJ | 1.8 to 3.3 mJ | 30x to 23x |
+
+- **Better than time alone says** (136x x 182 / 308 = 80x): the core works harder when it waits less, 78 mW against 69.
+- **DRAM bursts**: the CPU alone reads 4 bytes at a time, but DRAM moves 64: 4.2M bursts a token
+  against 0.28M. The old count flattered it.
+- **Found**: `make power` had been broken since the chat models: tokens are printed as they come,
+  so a marker line no longer starts the line.
+- **Checked**: gate-level outputs equal the RTL's for the core, NPU and VPU, gated or not, on the DDR4 run and the
+  units' whole test suites.

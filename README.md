@@ -11,7 +11,7 @@ model.
 
 **315K cycles per generated token, 308x the core alone** (182x with DDR4 timing), with the NPU streaming
 weights for 89% of that time; about 416 tokens per second at the core's
-131 MHz in 45 nm (OpenROAD), for an estimated 136x less on-chip energy.
+131 MHz in 45 nm (OpenROAD), for an estimated 89x less on-chip energy (DDR4 timing).
 
 `make demo`: type a prompt, and the simulated RTL writes the story as you watch
 (1 to 2 tokens per second on a laptop).
@@ -76,7 +76,7 @@ With DRAM timing instead of a fixed latency (`make dram`, [docs/dram.md](docs/dr
 - The accelerated chip barely changes: its own port (8.4 GB/s) is the limit, not the DRAM.
 - The core alone gains most: it waits for one 4-byte weight load at a time, and real DRAM
   answers sooner than 229 ns.
-- The other numbers here, energy too, use the fixed latency.
+- Energy below uses DDR4 timing; the other numbers use the fixed latency.
 
 Where a stories15M token goes (CPU + NPU + VPU):
 
@@ -175,17 +175,20 @@ as SRAMs, and paths through them are not timed.
 
 A real run is replayed through the gate-level netlists, every net's toggles
 are counted, and OpenROAD turns them into power ([docs/power.md](docs/power.md),
-`make power`). stories15M, one generated token at 131 MHz:
+`make power`). stories15M, one generated token at 131 MHz, DDR4-2400 timing:
 
 | | CPU only | CPU + NPU + VPU | |
 |---|---:|---:|---|
-| On chip | 51.3 mJ | **0.38 mJ** | 136x less |
-| ... with DRAM (10 to 20 pJ/bit) | 52.7 to 54.0 mJ | 1.8 to 3.3 mJ | 29x to 17x less |
-| Average power on chip | 69 mW | 157 mW | |
+| On chip | 33.4 mJ | **0.37 mJ** | 89x less |
+| ... with DRAM (10 to 20 pJ/bit) | 34.8 to 36.1 mJ | 1.8 to 3.2 mJ | 19x to 11x less |
+| Average power on chip | 78 mW | 159 mW | |
 
-- The units draw more power but finish 308x sooner. DRAM, about the same in
+- The units draw more power but finish 182x sooner. DRAM, about the same in
   both, is now the larger part.
-- **Clock gating halved it** (0.73 -> 0.38 mJ on chip, same cycles). The first
+- With the fixed 30-cycle latency it was 136x: the core alone took 51.3 mJ, mostly waiting.
+- DRAM counts the bytes asked for. In whole 64-byte bursts, which the core alone mostly
+  throws away, the chip with DRAM uses 30x to 23x less.
+- **Clock gating halved it** (0.72 -> 0.37 mJ on chip, same cycles). The first
   measurement showed an idle NPU using 77% of its busy power; synthesis now turns
   the registers' enables into 486 clock gates, with no RTL change. The gated
   netlists match the RTL on the model run and the units' whole test suites.
@@ -233,8 +236,6 @@ tokens go wrong without the one in `soc_wait`.
 
 ## Not done
 
-- **Energy with DRAM timing**: the CPU-only chip would finish 1.7x sooner, so the 136x
-  would shrink too. Not measured.
 - **Physical design**: only the core is laid out, with default settings
   (it misses its 7.5 ns target by 0.15 ns); one corner; no SRAM macros.
 - **Clock gating the core**: only the NPU and VPU are gated (see Energy).
